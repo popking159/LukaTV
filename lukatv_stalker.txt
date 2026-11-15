@@ -1,3 +1,9 @@
+http://cf.silvervpn.me:80/c/
+00:1A:79:88:B7:A7
+A0:BB:3E:04:A0:AF
+00:1A:79:FE:29:58
+00:1A:79:86:20:9C
+
 http://iptvswiss.com.123tv.to:8080/c
 00:1A:79:C1:93:05
 00:1A:79:5D:DB:C0
