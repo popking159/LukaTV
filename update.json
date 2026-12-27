@@ -1,5 +1,5 @@
 {
-    "version": "1.0.4",
-    "changelog": "- دعم wqhd\n- الاصدار الرابع",
+    "version": "1.0.5",
+    "changelog": "- دعم دقة HD (1280x720) بجانب FHD و WQHD\n- إضافة خيار Simple Grid للتنقل السريع\n- إضافة قسم Trending (TMDB) ومطابقته مع الحساب النشط\n- إضافة شاشة QR Code لإضافة الحسابات من الهاتف\n- تنبيهات انتهاء الاشتراك وعرض الأيام المتبقية\n- عرض إحصائيات الأقسام وإمكانية تصفح أعمال الممثلين\n- تحسينات المشغل (المفضلة، التبديل بين HLS/TS، إصلاح Play/Pause على DreamOS)\n- حزمة موحدة Universal لجميع المعالجات (Python 3)",
     "script_url": "https://raw.githubusercontent.com/popking159/LukaTV/main/myinstaller.sh"
 }
