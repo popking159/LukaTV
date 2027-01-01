@@ -1,5 +1,7 @@
 {
-    "version": "1.0.5",
-    "changelog": "- دعم دقة HD (1280x720) بجانب FHD و WQHD\n- إضافة خيار Simple Grid للتنقل السريع\n- إضافة قسم Trending (TMDB) ومطابقته مع الحساب النشط\n- إضافة شاشة QR Code لإضافة الحسابات من الهاتف\n- تنبيهات انتهاء الاشتراك وعرض الأيام المتبقية\n- عرض إحصائيات الأقسام وإمكانية تصفح أعمال الممثلين\n- تحسينات المشغل (المفضلة، التبديل بين HLS/TS، إصلاح Play/Pause على DreamOS)\n- حزمة موحدة Universal لجميع المعالجات (Python 3)",
-    "script_url": "https://raw.githubusercontent.com/popking159/LukaTV/main/myinstaller.sh"
+    "version": "1.0.7",
+    "changelog": "- Python 3.15 support (validated across Python 3.12 - 3.15)\n- Universal pure-Python package (Architecture: all — no .so compilation required)\n- Automated GitHub Releases CI/CD builds & installer now downloads from latest GitHub Release\n- Removed legacy .ipk binaries from repository\n- Full HD (1920x1080), WQHD (2560x1440), and HD (1280x720) resolution support\n- Fast Simple Grid navigation mode alongside Original Grid\n- TMDB Trending section with active account matching & clickable Cast/Crew filmography\n- QR Code Add Account portal (pure-Python QR generator + custom theme QR icons)\n- Account expiry reminder banners & remaining-days badges\n- Player infobar FAV toggle, HLS/TS stream format toggle & DreamOS Play/Pause RC fix",
+    "script_url": "https://raw.githubusercontent.com/popking159/LukaTV/main/myinstaller.sh",
+    "release_url": "https://github.com/popking159/LukaTV/releases/latest",
+    "download_url": "https://github.com/popking159/LukaTV/releases/latest/download/enigma2-plugin-extensions-lukatv_all.ipk"
 }

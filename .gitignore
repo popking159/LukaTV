@@ -1,0 +1,27 @@
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Legacy compiled artifacts
+*.so
+*.c
+*.o
+
+# Build outputs
+dist/
+build/
+*.ipk
+
+# Personal API key files & runtime stamps
+lukatv_subdl_api.txt
+lukatv_tmdb_key.txt
+skins/.card_ver
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
