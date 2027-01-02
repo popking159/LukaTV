@@ -1,6 +1,9 @@
 import json
 import os
 import re
+import urllib.error
+import urllib.parse
+import urllib.request
 from urllib.parse import parse_qs, urlparse
 
 from twisted.internet import reactor, threads  # type: ignore
@@ -8,7 +11,15 @@ from twisted.web import resource, server  # type: ignore
 from twisted.web.server import NOT_DONE_YET  # type: ignore
 
 from .stalker import StalkerAPI
-from .utils import PLUGIN_VERSION
+from .utils import (
+    PLUGIN_VERSION,
+    get_api_keys_status,
+    get_ssl_context,
+    read_subdl_api_key,
+    read_tmdb_api_key,
+    save_subdl_api_key,
+    save_tmdb_api_key,
+)
 from .xtream import XtreamAPI
 
 LUKATV_DIR = "/etc/enigma2/lukatv"
@@ -180,6 +191,30 @@ WEB_DASHBOARD_HTML = r"""
 
         .drop-zone { border: 2px dashed var(--border); border-radius: 10px; padding: 40px; text-align: center; color: var(--text); cursor: pointer; transition: background 0.3s; margin-bottom: 15px; }
         .drop-zone:hover { background: rgba(128,128,128,0.1); }
+
+        .api-grid { display: grid; grid-template-columns: 1fr; gap: 18px; }
+        .api-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 10px; padding: 20px 22px; box-shadow: 0 2px 6px rgba(0,0,0,0.06); }
+        .api-card-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
+        .api-card-header h3 { margin: 0; font-size: 18px; }
+        .api-badge { font-size: 12px; font-weight: bold; padding: 3px 10px; border-radius: 12px; }
+        .api-badge.ok { background: #28a745; color: #fff; }
+        .api-badge.default { background: #17a2b8; color: #fff; }
+        .api-badge.missing { background: #dc3545; color: #fff; }
+        .api-note { font-size: 13px; opacity: 0.78; margin: 0 0 12px 0; }
+        .api-note a { color: #38bdf8; text-decoration: none; }
+        .api-note a:hover { text-decoration: underline; }
+        .api-input-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+        .api-input-row input { flex: 1 1 260px; padding: 10px 12px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 14px; }
+        .api-input-row input:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 2px rgba(40,167,69,0.2); }
+        .api-card-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+        .api-status-banner { display: none; padding: 12px 16px; border-radius: 8px; margin-bottom: 16px; font-size: 14px; font-weight: 600; }
+        .api-status-banner.success { display: block; background: rgba(40,167,69,0.18); border: 1px solid #28a745; color: #7ee29a; }
+        .api-status-banner.error { display: block; background: rgba(220,53,69,0.18); border: 1px solid #dc3545; color: #ff949e; }
+        .api-status-banner.info { display: block; background: rgba(23,162,184,0.18); border: 1px solid #17a2b8; color: #7ce4f5; }
+        button.secondary { background: #495057; }
+        button.secondary:hover { background: #343a40; }
+        button.info-btn { background: #17a2b8; }
+        button.info-btn:hover { background: #138496; }
     </style>
 </head>
 <body>
@@ -193,9 +228,10 @@ WEB_DASHBOARD_HTML = r"""
             <button class="tab-btn active" onclick="switchTab('xtream')">Xtream Codes</button>
             <button class="tab-btn" onclick="switchTab('stalker')">Stalker / Ministra</button>
             <button class="tab-btn" onclick="switchTab('m3u')">Local M3U</button>
+            <button class="tab-btn" onclick="switchTab('apikeys')">🔑 API Keys</button>
         </div>
 
-        <div class="controls">
+        <div class="controls" id="accountControls">
             <div style="display: flex; gap: 10px; flex-wrap: wrap;">
                 <button id="mainAddBtn" onclick="openModal()">+ Add New Xtream</button>
                 <button id="freeServersBtn" onclick="downloadFreeServers()" style="background: #17a2b8; display: inline-flex;">📥 Download Free Servers</button>
@@ -203,6 +239,50 @@ WEB_DASHBOARD_HTML = r"""
             <button id="saveOrderBtn" onclick="saveOrder()" style="background: #007bff;">💾 Save Order</button>
         </div>
         <ul id="accountList"></ul>
+
+        <!-- API Keys Section -->
+        <div id="apiKeysSection" style="display:none;">
+            <div id="apiKeysStatus" class="api-status-banner"></div>
+            <div class="api-grid">
+                <div class="api-card">
+                    <div class="api-card-header">
+                        <h3>🎬 TMDB API Key</h3>
+                        <span id="tmdbBadge" class="api-badge default">Using Built-in Default</span>
+                    </div>
+                    <p class="api-note">Used for movie/series posters, cast &amp; crew, ratings, plots, and Trending. Leave empty to use the built-in default key, or paste your own key from <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">themoviedb.org/settings/api</a>.</p>
+                    <div class="api-input-row">
+                        <input type="password" id="tmdbApiKey" placeholder="Optional custom TMDB v3 API key (leave empty for default)" autocomplete="off">
+                        <button type="button" class="secondary" onclick="toggleKeyVisibility('tmdbApiKey', this)">👁 Show</button>
+                        <button type="button" class="info-btn" onclick="pasteApiKey('tmdbApiKey')">📋 Paste</button>
+                    </div>
+                    <div class="api-card-actions">
+                        <button type="button" class="info-btn" onclick="testApiKey('tmdb', this)">🧪 Test Key</button>
+                        <button type="button" class="danger" onclick="resetTmdbKey()">↺ Reset to Default</button>
+                    </div>
+                </div>
+
+                <div class="api-card">
+                    <div class="api-card-header">
+                        <h3>💬 SubDL API Key</h3>
+                        <span id="subdlBadge" class="api-badge missing">Not Configured</span>
+                    </div>
+                    <p class="api-note">Required for searching and downloading subtitles via SubDL. Get your free API key at <a href="https://subdl.com/panel/api" target="_blank" rel="noopener">subdl.com/panel/api</a>.</p>
+                    <div class="api-input-row">
+                        <input type="password" id="subdlApiKey" placeholder="Paste your SubDL API key" autocomplete="off">
+                        <button type="button" class="secondary" onclick="toggleKeyVisibility('subdlApiKey', this)">👁 Show</button>
+                        <button type="button" class="info-btn" onclick="pasteApiKey('subdlApiKey')">📋 Paste</button>
+                    </div>
+                    <div class="api-card-actions">
+                        <button type="button" class="info-btn" onclick="testApiKey('subdl', this)">🧪 Test Key</button>
+                        <button type="button" class="danger" onclick="clearSubdlKey()">🗑 Clear Key</button>
+                    </div>
+                </div>
+
+                <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 4px;">
+                    <button type="button" id="saveApiKeysBtn" onclick="saveApiKeys()" style="padding: 11px 22px; font-size: 15px;">💾 Save API Keys</button>
+                </div>
+            </div>
+        </div>
     </div>
 
     <!-- API Account Modal -->
@@ -290,6 +370,7 @@ WEB_DASHBOARD_HTML = r"""
 
     <script>
         let accounts = [];
+        let apiKeysState = { tmdb_api_key: '', tmdb_is_custom: false, subdl_api_key: '', subdl_configured: false };
         let currentTab = 'xtream';
 
         function toggleTheme() {
@@ -308,7 +389,23 @@ WEB_DASHBOARD_HTML = r"""
             document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
             document.querySelector(`.tab-btn[onclick="switchTab('${tab}')"]`).classList.add('active');
 
+            const controls = document.getElementById('accountControls');
+            const accountList = document.getElementById('accountList');
+            const apiKeysSection = document.getElementById('apiKeysSection');
             const freeBtn = document.getElementById('freeServersBtn');
+
+            if (tab === 'apikeys') {
+                if (controls) controls.style.display = 'none';
+                if (accountList) accountList.style.display = 'none';
+                if (apiKeysSection) apiKeysSection.style.display = 'block';
+                renderApiKeys();
+                return;
+            }
+
+            if (controls) controls.style.display = 'flex';
+            if (accountList) accountList.style.display = 'block';
+            if (apiKeysSection) apiKeysSection.style.display = 'none';
+
             if (tab === 'm3u') {
                 document.getElementById('mainAddBtn').innerText = "+ Upload M3U File";
                 document.getElementById('saveOrderBtn').style.display = 'none';
@@ -340,7 +437,149 @@ WEB_DASHBOARD_HTML = r"""
             (data.stalker || []).forEach(a => accounts.push({...a, _type: 'stalker'}));
             (data.m3u || []).forEach(a => accounts.push({...a, _type: 'm3u'}));
 
+            if (data.api_keys) {
+                apiKeysState = data.api_keys;
+                renderApiKeys();
+            }
+
             renderList();
+        }
+
+        function setApiKeysBanner(msg, kind = 'info') {
+            const el = document.getElementById('apiKeysStatus');
+            if (!el) return;
+            if (!msg) {
+                el.className = 'api-status-banner';
+                el.innerText = '';
+                return;
+            }
+            el.className = `api-status-banner ${kind}`;
+            el.innerText = msg;
+        }
+
+        function renderApiKeys() {
+            const tmdbInput = document.getElementById('tmdbApiKey');
+            const subdlInput = document.getElementById('subdlApiKey');
+            const tmdbBadge = document.getElementById('tmdbBadge');
+            const subdlBadge = document.getElementById('subdlBadge');
+            if (tmdbInput) tmdbInput.value = apiKeysState.tmdb_api_key || '';
+            if (subdlInput) subdlInput.value = apiKeysState.subdl_api_key || '';
+            if (tmdbBadge) {
+                if (apiKeysState.tmdb_is_custom) {
+                    tmdbBadge.className = 'api-badge ok';
+                    tmdbBadge.innerText = 'Custom Key Active';
+                } else {
+                    tmdbBadge.className = 'api-badge default';
+                    tmdbBadge.innerText = 'Using Built-in Default';
+                }
+            }
+            if (subdlBadge) {
+                if (apiKeysState.subdl_configured) {
+                    subdlBadge.className = 'api-badge ok';
+                    subdlBadge.innerText = 'Configured';
+                } else {
+                    subdlBadge.className = 'api-badge missing';
+                    subdlBadge.innerText = 'Not Configured';
+                }
+            }
+        }
+
+        function toggleKeyVisibility(inputId, btn) {
+            const inp = document.getElementById(inputId);
+            if (!inp) return;
+            if (inp.type === 'password') {
+                inp.type = 'text';
+                if (btn) btn.innerText = '🙈 Hide';
+            } else {
+                inp.type = 'password';
+                if (btn) btn.innerText = '👁 Show';
+            }
+        }
+
+        async function pasteApiKey(inputId) {
+            try {
+                const text = await navigator.clipboard.readText();
+                const inp = document.getElementById(inputId);
+                if (inp && text) inp.value = text.trim();
+            } catch (e) {
+                setApiKeysBanner('Clipboard access blocked by browser. Paste manually into the box.', 'info');
+            }
+        }
+
+        async function saveApiKeys(customMsg = null) {
+            const tmdb_api_key = (document.getElementById('tmdbApiKey').value || '').trim();
+            const subdl_api_key = (document.getElementById('subdlApiKey').value || '').trim();
+            const btn = document.getElementById('saveApiKeysBtn');
+            const orig = btn ? btn.innerText : '';
+            if (btn) {
+                btn.disabled = true;
+                btn.innerText = '⏳ Saving...';
+            }
+            try {
+                const res = await fetch('/lukatv/api?action=save_api_keys', {
+                    method: 'POST',
+                    body: JSON.stringify({ tmdb_api_key, subdl_api_key })
+                });
+                const result = await res.json();
+                if (result.success) {
+                    if (result.api_keys) {
+                        apiKeysState = result.api_keys;
+                        renderApiKeys();
+                    }
+                    setApiKeysBanner(customMsg || '✅ API keys saved to receiver and synced with LukaTV Settings!', 'success');
+                } else {
+                    setApiKeysBanner(`❌ Failed to save API keys: ${result.error || 'Unknown error'}`, 'error');
+                }
+            } catch (e) {
+                setApiKeysBanner(`❌ Network error saving API keys: ${e.message || e}`, 'error');
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.innerText = orig;
+                }
+            }
+        }
+
+        function resetTmdbKey() {
+            if (!confirm('Reset TMDB API key back to the built-in default key?')) return;
+            document.getElementById('tmdbApiKey').value = '';
+            saveApiKeys('✅ TMDB reset to built-in default key.');
+        }
+
+        function clearSubdlKey() {
+            if (!confirm('Remove the saved SubDL API key from the receiver?')) return;
+            document.getElementById('subdlApiKey').value = '';
+            saveApiKeys('✅ SubDL API key cleared.');
+        }
+
+        async function testApiKey(provider, btn) {
+            const inputId = provider === 'tmdb' ? 'tmdbApiKey' : 'subdlApiKey';
+            const api_key = (document.getElementById(inputId).value || '').trim();
+            const orig = btn ? btn.innerText : '';
+            if (btn) {
+                btn.disabled = true;
+                btn.innerText = '⏳ Testing...';
+            }
+            setApiKeysBanner(`⏳ Testing ${provider.toUpperCase()} API key...`, 'info');
+            try {
+                const res = await fetch('/lukatv/api?action=test_api_key', {
+                    method: 'POST',
+                    body: JSON.stringify({ provider, api_key })
+                });
+                const result = await res.json();
+                if (result.success) {
+                    setApiKeysBanner(`✅ ${result.message || provider.toUpperCase() + ' API key is valid!'}`, 'success');
+                } else {
+                    setApiKeysBanner(`❌ ${result.message || provider.toUpperCase() + ' API key test failed.'}`, 'error');
+                }
+            } catch (e) {
+                setApiKeysBanner(`❌ Network error testing ${provider.toUpperCase()} key: ${e.message || e}`, 'error');
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.innerText = orig;
+                }
+            }
         }
 
         function renderList() {
@@ -801,7 +1040,7 @@ class LukaTVWebAPI(resource.Resource):
             os.makedirs(LUKATV_DIR, exist_ok=True)
         if not os.path.exists(M3U_DIR):
             os.makedirs(M3U_DIR, exist_ok=True)
-        data = {"version": PLUGIN_VERSION, "xtream": [], "stalker": [], "m3u": []}
+        data = {"version": PLUGIN_VERSION, "xtream": [], "stalker": [], "m3u": [], "api_keys": get_api_keys_status()}
 
         if os.path.exists(XTREAM_FILE):
             with open(XTREAM_FILE, "r") as f:
@@ -863,7 +1102,10 @@ class LukaTVWebAPI(resource.Resource):
         return data
 
     def render_GET(self, request):
+        action = request.args.get(b"action", [b"get"])[0].decode('utf-8')
         request.setHeader(b"Content-Type", b"application/json")
+        if action == "get_api_keys":
+            return json.dumps(get_api_keys_status()).encode('utf-8')
         return json.dumps(self.load_data()).encode('utf-8')
 
     def render_POST(self, request):
@@ -999,6 +1241,77 @@ class LukaTVWebAPI(resource.Resource):
 
             d = threads.deferToThread(run_api_test)
             d.addCallback(on_test_complete)
+            return NOT_DONE_YET
+
+        elif action == "save_api_keys":
+            tmdb_key = str(payload.get("tmdb_api_key", "") or "").strip()
+            subdl_key = str(payload.get("subdl_api_key", "") or "").strip()
+            ok_tmdb = save_tmdb_api_key(tmdb_key, allow_empty=True)
+            ok_subdl = save_subdl_api_key(subdl_key, allow_empty=True)
+            request.setHeader(b"Content-Type", b"application/json")
+            return json.dumps({
+                "success": bool(ok_tmdb and ok_subdl),
+                "api_keys": get_api_keys_status(),
+            }).encode('utf-8')
+
+        elif action == "test_api_key":
+            provider = str(payload.get("provider", "") or "").strip().lower()
+            raw_key = str(payload.get("api_key", "") or "").strip()
+
+            def run_key_test():
+                ctx = get_ssl_context()
+                headers = {"User-Agent": "LukaTV-Enigma2/1.0"}
+                if provider == "tmdb":
+                    key = raw_key or read_tmdb_api_key()
+                    if not key:
+                        return {"success": False, "message": "No TMDB API key provided."}
+                    url = f"https://api.themoviedb.org/3/configuration?api_key={urllib.parse.quote(key)}"
+                    try:
+                        req = urllib.request.Request(url, headers=headers)
+                        with urllib.request.urlopen(req, timeout=6, context=ctx) as resp:
+                            if resp.status == 200:
+                                label = "Custom TMDB key" if raw_key else "Built-in default TMDB key"
+                                return {"success": True, "message": f"{label} is valid!"}
+                        return {"success": False, "message": f"TMDB returned HTTP {resp.status}."}
+                    except urllib.error.HTTPError as e:
+                        if e.code == 401:
+                            return {"success": False, "message": "Invalid TMDB API key (HTTP 401 Unauthorized)."}
+                        return {"success": False, "message": f"TMDB returned HTTP {e.code}."}
+                    except Exception as e:
+                        return {"success": False, "message": f"TMDB connection error: {e}"}
+                elif provider == "subdl":
+                    key = raw_key or read_subdl_api_key()
+                    if not key:
+                        return {"success": False, "message": "No SubDL API key configured. Please enter a key first."}
+                    url = f"https://api.subdl.com/api/v1/subtitles?api_key={urllib.parse.quote(key)}&film_name=Matrix&languages=EN"
+                    try:
+                        req = urllib.request.Request(url, headers=headers)
+                        with urllib.request.urlopen(req, timeout=6, context=ctx) as resp:
+                            body = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                            if body.get("status") is True:
+                                return {"success": True, "message": "SubDL API key is valid!"}
+                            err = body.get("error") or body.get("message") or "Unexpected response from SubDL."
+                            return {"success": False, "message": f"SubDL error: {err}"}
+                    except urllib.error.HTTPError as e:
+                        if e.code in (401, 403):
+                            return {"success": False, "message": f"Invalid SubDL API key (HTTP {e.code} Forbidden)."}
+                        return {"success": False, "message": f"SubDL returned HTTP {e.code}."}
+                    except Exception as e:
+                        return {"success": False, "message": f"SubDL connection error: {e}"}
+                return {"success": False, "message": f"Unknown API provider: {provider}"}
+
+            def on_key_test_done(result):
+                request.setHeader(b"Content-Type", b"application/json")
+                request.write(json.dumps(result).encode('utf-8'))
+                request.finish()
+
+            def on_key_test_err(err):
+                request.setHeader(b"Content-Type", b"application/json")
+                request.write(json.dumps({"success": False, "message": str(err)}).encode('utf-8'))
+                request.finish()
+
+            d = threads.deferToThread(run_key_test)
+            d.addCallbacks(on_key_test_done, on_key_test_err)
             return NOT_DONE_YET
 
         elif action == "download_free":

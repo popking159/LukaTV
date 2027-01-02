@@ -2,6 +2,7 @@ import json
 import os
 import re
 import threading
+import time
 import unicodedata
 import urllib.parse
 import urllib.request
@@ -17,9 +18,29 @@ from Screens.Screen import Screen
 
 from .image_cache import download_image, get_image_path
 from .res_utils import scale_coord
-from .storage import clean_iptv_title, set_plot_text
+from .storage import set_plot_text
 from .updater import safe_call_from_thread
-from .utils import read_tmdb_api_key
+from .utils import get_ssl_context, read_tmdb_api_key
+
+_TRENDING_CACHE = {}  # (lang, win) -> (timestamp, result_dict)
+_TRENDING_CACHE_TTL = 900  # 15 minutes
+_ACCOUNT_INDEX_CACHE = {}  # account_key -> (timestamp, idx_dict)
+_ACCOUNT_INDEX_TTL = 600  # 10 minutes
+
+_RE_EXT = re.compile(r"(?i)\.(mkv|mp4|avi|ts|m3u8|mov|wmv|iso|flv)$")
+_RE_BRACKETS = re.compile(r"\[[^\]]*\]|\([^)]*\)")
+_RE_PREFIX = re.compile(
+    r"^(?:(?:AR|EN|FR|DE|ES|IT|TR|RU|NL|PT|PL|RO|GR|AL|HE|FA|KU|UK|US|IN|HI|CH|CN|JA|KO|VIP|VOD|TOP|NEW|MULTI|VOSTFR|VF|VO|SUB|DUB|4K|UHD|FHD|HD|SD|HEVC)\s*[-:|★•_~/]+\s*)+",
+    re.IGNORECASE,
+)
+_RE_YEAR = re.compile(r"(?:\s+|^)(?:19\d{2}|20\d{2})(?:\s+|$)")
+_RE_QUALITY = re.compile(
+    r"(?i)\b(?:4k|uhd|fhd|hd|sd|hevc|h265|h264|x265|x264|web-dl|webrip|bluray|bdrip|dvdrip|hdrip|multi|vostfr|vf|vo|sub|dub|remux|1080p|720p|2160p|مترجم|مدبلج|مسلسل|فيلم|حصريا|كامل|جودة|نسخة|اصلية)\b"
+)
+_RE_SE_TAIL = re.compile(
+    r"(?i)\s*[-:|/]?\s*\b(?:s\d{1,2}\s*e\d{1,2}|s\d{1,2}|e\d{1,2}|season\s*\d{1,2}|episode\s*\d{1,2}|\d{1,2}x\d{1,2})\b.*$"
+)
+_RE_SPACES = re.compile(r"\s+")
 
 
 def _get_theme():
@@ -38,37 +59,55 @@ def _get_tmdb_lang():
         return "en-US"
 
 
-def _fetch_json(url, timeout=15):
+def _fetch_json(url, timeout=6):
     req = urllib.request.Request(
         url, headers={"User-Agent": "LukaTV-Enigma2/1.0"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    ctx = get_ssl_context()
+    with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
         raw = resp.read().decode("utf-8", errors="replace")
     return json.loads(raw)
 
 
 def norm_match_title(raw):
-    """Normalizes movie/series titles for matching TMDB entries against IPTV items."""
-    clean, _ = clean_iptv_title(raw or "")
-    s = str(clean or raw or "").lower()
+    """Fast pure in-memory title normalizer (zero disk I/O / zero logging)."""
+    if not raw:
+        return ""
+    s = str(raw).strip()
+    if not s:
+        return ""
+    s = _RE_EXT.sub("", s)
+    s = _RE_PREFIX.sub("", s)
+    s = _RE_BRACKETS.sub(" ", s)
+    s = _RE_SE_TAIL.sub(" ", s)
+    s = _RE_QUALITY.sub(" ", s)
+    s = _RE_YEAR.sub(" ", s)
+    s = _RE_PREFIX.sub("", s)
+    s = s.lower().replace("&", " and ")
     try:
-        s = unicodedata.normalize("NFD", s)
-        s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
+        if not s.isascii():
+            s = unicodedata.normalize("NFD", s)
+            s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
     except Exception:
         pass
-    s = s.replace("&", " and ")
     s = "".join(ch if (ch.isalnum() or ch.isspace()) else " " for ch in s)
-    s = re.sub(r"\s+", " ", s).strip()
+    s = _RE_SPACES.sub(" ", s).strip()
     return s
 
 
-def fetch_tmdb_trending(time_window="week"):
-    """Fetches TMDB trending movies & series (pages 1-2 each), deduplicated and sorted by popularity."""
+def fetch_tmdb_trending(time_window="week", force=False):
+    """Fetches TMDB trending movies & series (pages 1-2 each) in parallel with 15-min cache."""
     key = (read_tmdb_api_key() or "").strip()
     if not key:
         return {"ok": False, "no_key": True, "items": [], "error": "No TMDB API key configured."}
 
     lang = _get_tmdb_lang()
     win = "day" if time_window == "day" else "week"
+    cache_key = (lang, win)
+    now = time.time()
+    if not force:
+        cached = _TRENDING_CACHE.get(cache_key)
+        if cached and (now - cached[0]) < _TRENDING_CACHE_TTL:
+            return cached[1]
 
     def _make_url(m_type, page):
         return (
@@ -76,49 +115,65 @@ def fetch_tmdb_trending(time_window="week"):
             f"?api_key={urllib.parse.quote(key)}&language={urllib.parse.quote(lang)}&page={page}"
         )
 
+    targets = [("movie", 1), ("movie", 2), ("tv", 1), ("tv", 2)]
+    raw_results = {}
+
+    def _worker(m_type, page):
+        try:
+            res = _fetch_json(_make_url(m_type, page), timeout=6)
+            raw_results[(m_type, page)] = res.get("results", []) if isinstance(res, dict) else []
+        except Exception:
+            raw_results[(m_type, page)] = []
+
+    threads = [threading.Thread(target=_worker, args=(mt, pg), daemon=True) for mt, pg in targets]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=7.5)
+
     seen = set()
     items = []
-    for m_type in ("movie", "tv"):
-        for page in (1, 2):
-            try:
-                res = _fetch_json(_make_url(m_type, page), timeout=15)
-            except Exception:
-                res = None
-            results = res.get("results", []) if isinstance(res, dict) else []
-            for r in results:
-                if not isinstance(r, dict) or not r.get("id"):
-                    continue
-                k = (m_type, str(r["id"]))
-                if k in seen:
-                    continue
-                seen.add(k)
-                title = r.get("title") or r.get("name") or ""
-                orig_title = r.get("original_title") or r.get("original_name") or title
-                rel = str(r.get("release_date") or r.get("first_air_date") or "")
-                year = rel[:4] if len(rel) >= 4 else ""
-                va = r.get("vote_average")
-                rating = f"{float(va):.1f}" if va else ""
-                poster_path = r.get("poster_path") or ""
-                backdrop_path = r.get("backdrop_path") or ""
-                items.append({
-                    "id": str(r["id"]),
-                    "media_type": m_type,
-                    "kind": "SERIES" if m_type == "tv" else "MOVIE",
-                    "title": title,
-                    "original_title": orig_title,
-                    "year": year,
-                    "rating": rating,
-                    "popularity": float(r.get("popularity") or 0.0),
-                    "overview": r.get("overview") or "",
-                    "poster": f"https://image.tmdb.org/t/p/w500{poster_path}" if poster_path else "",
-                    "backdrop": f"https://image.tmdb.org/t/p/w1280{backdrop_path}" if backdrop_path else "",
-                })
+    for mt, pg in targets:
+        for r in raw_results.get((mt, pg), []):
+            if not isinstance(r, dict) or not r.get("id"):
+                continue
+            k = (mt, str(r["id"]))
+            if k in seen:
+                continue
+            seen.add(k)
+            title = r.get("title") or r.get("name") or ""
+            orig_title = r.get("original_title") or r.get("original_name") or title
+            rel = str(r.get("release_date") or r.get("first_air_date") or "")
+            year = rel[:4] if len(rel) >= 4 else ""
+            va = r.get("vote_average")
+            rating = f"{float(va):.1f}" if va else ""
+            poster_path = r.get("poster_path") or ""
+            backdrop_path = r.get("backdrop_path") or ""
+            items.append({
+                "id": str(r["id"]),
+                "media_type": mt,
+                "kind": "SERIES" if mt == "tv" else "MOVIE",
+                "title": title,
+                "original_title": orig_title,
+                "year": year,
+                "release_date": rel,
+                "rating": rating,
+                "vote_average": float(va) if va else 0.0,
+                "popularity": float(r.get("popularity") or 0.0),
+                "overview": r.get("overview") or "",
+                "poster_path": poster_path,
+                "backdrop_path": backdrop_path,
+                "poster": f"https://image.tmdb.org/t/p/w500{poster_path}" if poster_path else "",
+                "backdrop": f"https://image.tmdb.org/t/p/w1280{backdrop_path}" if backdrop_path else "",
+            })
 
     if not items:
         return {"ok": False, "no_key": False, "items": [], "error": "No trending items returned by TMDB."}
 
     items.sort(key=lambda x: x["popularity"], reverse=True)
-    return {"ok": True, "no_key": False, "time_window": win, "items": items}
+    result = {"ok": True, "no_key": False, "time_window": win, "items": items}
+    _TRENDING_CACHE[cache_key] = (now, result)
+    return result
 
 
 def _safe_fetch_catalog(api_client, method_name):
@@ -141,8 +196,8 @@ def _safe_fetch_catalog(api_client, method_name):
     return []
 
 
-def build_account_match_index(api_client):
-    """Builds TMDB-ID and normalized-title lookup tables for the active account."""
+def build_account_match_index(api_client, force=False):
+    """Builds cached TMDB-ID & normalized-title lookup tables in parallel (zero disk logging)."""
     idx = {
         "by_tmdb_movie": {},
         "by_tmdb_tv": {},
@@ -152,25 +207,47 @@ def build_account_match_index(api_client):
     if not api_client:
         return idx
 
-    def _add(item, is_tv):
-        if not isinstance(item, dict):
-            return
-        name = item.get("name") or ""
-        if not name:
-            return
+    acc_key = getattr(api_client, "account_key", None) or id(api_client)
+    now = time.time()
+    if not force:
+        cached = _ACCOUNT_INDEX_CACHE.get(acc_key)
+        if cached and (now - cached[0]) < _ACCOUNT_INDEX_TTL:
+            return cached[1]
+
+    fetched = {"movies": [], "series": []}
+
+    def _fetch_movies():
+        fetched["movies"] = _safe_fetch_catalog(api_client, "get_vod_streams")
+
+    def _fetch_series():
+        fetched["series"] = _safe_fetch_catalog(api_client, "get_series")
+
+    tm = threading.Thread(target=_fetch_movies, daemon=True)
+    ts = threading.Thread(target=_fetch_series, daemon=True)
+    tm.start()
+    ts.start()
+    tm.join(timeout=20)
+    ts.join(timeout=20)
+
+    def _populate(items_list, is_tv):
         tmdb_map = idx["by_tmdb_tv"] if is_tv else idx["by_tmdb_movie"]
         title_map = idx["by_title_tv"] if is_tv else idx["by_title_movie"]
-        tmdb_id = str(item.get("tmdb") or item.get("tmdb_id") or "").strip()
-        if tmdb_id and tmdb_id != "0" and tmdb_id not in tmdb_map:
-            tmdb_map[tmdb_id] = item
-        norm = norm_match_title(name)
-        if norm and norm not in title_map:
-            title_map[norm] = item
+        for item in (items_list or ()):
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name") or ""
+            if not name:
+                continue
+            tmdb_id = str(item.get("tmdb") or item.get("tmdb_id") or "").strip()
+            if tmdb_id and tmdb_id != "0" and tmdb_id not in tmdb_map:
+                tmdb_map[tmdb_id] = item
+            norm = norm_match_title(name)
+            if norm and norm not in title_map:
+                title_map[norm] = item
 
-    for m in _safe_fetch_catalog(api_client, "get_vod_streams"):
-        _add(m, False)
-    for s in _safe_fetch_catalog(api_client, "get_series"):
-        _add(s, True)
+    _populate(fetched["movies"], False)
+    _populate(fetched["series"], True)
+    _ACCOUNT_INDEX_CACHE[acc_key] = (now, idx)
     return idx
 
 
@@ -308,18 +385,50 @@ def fetch_tmdb_person(person_id=None, person_name=""):
     }
 
 
-def _open_account_item(session, api_client, item_data, is_tv):
+def _open_account_item(session, api_client, item_data, is_tv, t_item=None, direct=False):
     if not api_client or not item_data:
         return False
-    if is_tv:
+    is_stalker_series = False
+    try:
+        is_stalker_series = (
+            str(item_data.get("is_series", "0")).strip().lower() in ("1", "true", "yes")
+            or int(item_data.get("has_files") or 0) > 1
+        )
+    except Exception:
+        pass
+
+    t_dict = t_item if isinstance(t_item, dict) else {}
+    if is_tv or is_stalker_series:
         from .series import LukaSeasonsScreen
+        from .userdata import add_to_history
         series_id = item_data.get("series_id") or item_data.get("stream_id")
-        series_name = item_data.get("name", "")
-        poster = item_data.get("poster") or item_data.get("stream_icon") or ""
-        session.open(LukaSeasonsScreen, api_client, series_id, series_name, poster, {})
+        series_name = item_data.get("name") or t_dict.get("title") or ""
+        poster = (
+            item_data.get("poster")
+            or item_data.get("stream_icon")
+            or item_data.get("cover")
+            or t_dict.get("poster")
+            or ""
+        )
+        tmdb_payload = {}
+        if t_dict:
+            tmdb_payload = {
+                "id": t_dict.get("id"),
+                "overview": t_dict.get("overview", ""),
+                "vote_average": t_dict.get("vote_average", 0.0),
+                "first_air_date": t_dict.get("release_date", ""),
+                "poster_path": t_dict.get("poster_path", ""),
+                "backdrop_path": t_dict.get("backdrop_path", ""),
+            }
+        try:
+            add_to_history("series", item_data, api_client=api_client)
+        except Exception:
+            pass
+        session.open(LukaSeasonsScreen, api_client, series_id, series_name, poster, tmdb_payload)
         return True
+
     play_url = item_data.get("real_url") or item_data.get("url")
-    if play_url and str(play_url).startswith("stalker://"):
+    if play_url and str(play_url).startswith(("stalker://", "series://")):
         play_url = None
     cmd_or_id = item_data.get("cmd") or item_data.get("stream_id")
     if not play_url and cmd_or_id and hasattr(api_client, "create_link"):
@@ -327,11 +436,89 @@ def _open_account_item(session, api_client, item_data, is_tv):
             play_url = api_client.create_link(cmd_or_id, is_live=False)
         except Exception:
             play_url = None
+    if not play_url and hasattr(api_client, "stream_base") and hasattr(api_client, "username") and hasattr(api_client, "password"):
+        sid = item_data.get("stream_id")
+        if sid:
+            ext = item_data.get("container_extension") or "mp4"
+            play_url = f"{api_client.stream_base}movie/{api_client.username}/{api_client.password}/{sid}.{ext}"
     if not play_url:
+        try:
+            session.open(MessageBox, "Error: Unable to resolve stream URL for this item.", MessageBox.TYPE_ERROR, timeout=4)
+        except Exception:
+            pass
         return False
-    from .media_action import LukaMediaActionScreen
-    tmdb_data = {"stars": "", "parental": "", "plot": item_data.get("plot", "")}
-    session.open(LukaMediaActionScreen, item_data, play_url, tmdb_data, "movie", api_client)
+
+    play_item = dict(item_data)
+    if not play_item.get("poster"):
+        play_item["poster"] = play_item.get("stream_icon") or t_dict.get("poster") or ""
+    if not play_item.get("plot") and t_dict.get("overview"):
+        play_item["plot"] = t_dict.get("overview")
+
+    try:
+        from .userdata import add_to_history
+        add_to_history("movies", play_item, api_client=api_client)
+    except Exception:
+        pass
+
+    def _launch_player():
+        from Components.config import config
+        from .player import LukaTVPlayer
+        try:
+            player_type = config.plugins.LukaTV.player_vod.value
+        except Exception:
+            player_type = "4097"
+        user_agent = getattr(api_client, "headers", {}).get("User-Agent", None)
+        title = play_item.get("name") or t_dict.get("title") or "Movie"
+        session.open(
+            LukaTVPlayer,
+            title=title,
+            stream_url=play_url,
+            user_agent=user_agent,
+            picon_url=play_item.get("poster", ""),
+            stream_type="movie",
+            stream_id=play_item.get("stream_id", "unknown"),
+            playlist=[title],
+            current_index=0,
+            api_client=api_client,
+            player_type=player_type,
+            main_title=title,
+            plot=play_item.get("plot", "") or play_item.get("overview", "") or "",
+        )
+
+    if direct:
+        _launch_player()
+        return True
+
+    from Components.config import config
+    try:
+        dl_enabled = bool(config.plugins.LukaTV.download_enabled.value)
+    except Exception:
+        dl_enabled = False
+    try:
+        tmdb_enabled = bool(config.plugins.LukaTV.tmdb_enabled.value)
+    except Exception:
+        tmdb_enabled = True
+
+    if dl_enabled or tmdb_enabled:
+        from .media_action import LukaMediaActionScreen
+        rating_str = f"★ {t_dict['rating']}" if t_dict.get("rating") else ""
+        tmdb_data = {"stars": rating_str, "parental": "", "plot": play_item.get("plot", "")}
+
+        def _on_action_closed(watch=False, *args):
+            if watch:
+                _launch_player()
+
+        session.openWithCallback(
+            _on_action_closed,
+            LukaMediaActionScreen,
+            play_item,
+            play_url,
+            tmdb_data,
+            "movie",
+            api_client,
+        )
+    else:
+        _launch_player()
     return True
 
 
@@ -392,6 +579,7 @@ class LukaPersonFilmographyScreen(Screen):
         self.skin = apply_skin_background(self.skin_template, theme).replace("{theme}", theme)
         Screen.__init__(self, session)
         self.session = session
+        self._closed = False
         self.person_id = person_id
         self.person_name = person_name or "Loading..."
         self.api_client = api_client
@@ -419,16 +607,28 @@ class LukaPersonFilmographyScreen(Screen):
         }, -1)
 
         self.onLayoutFinish.append(self._start_load)
+        self.onClose.append(self._on_close)
+
+    def _on_close(self):
+        self._closed = True
+
+    def _is_closed(self):
+        return getattr(self, "_closed", True) or not hasattr(self, "person_name")
 
     def _start_load(self):
         threading.Thread(target=self._load_worker, daemon=True).start()
 
     def _load_worker(self):
+        if self._is_closed():
+            return
         data = fetch_tmdb_person(self.person_id, self.person_name)
-        idx = build_account_match_index(self.api_client) if self.api_client else None
-        safe_call_from_thread(self._apply_person_data, data, idx)
+        idx = build_account_match_index(self.api_client) if (not self._is_closed() and self.api_client) else None
+        if not self._is_closed():
+            safe_call_from_thread(self._apply_person_data, data, idx)
 
     def _apply_person_data(self, data, idx):
+        if self._is_closed():
+            return
         self.match_index = idx
         if not data or data.get("error"):
             self["person_meta"].setText(data.get("error", "Failed to load person.") if data else "Error.")
@@ -465,6 +665,8 @@ class LukaPersonFilmographyScreen(Screen):
                 download_image(photo_url, data.get("name", "person"), self._show_photo, "poster", local)
 
     def _show_photo(self, path):
+        if self._is_closed() or not hasattr(self, "picload"):
+            return
         if path and os.path.exists(path):
             try:
                 self.picload.setPara((scale_coord(220), scale_coord(330), 1, 1, False, 1, "#00000000"))
@@ -473,6 +675,8 @@ class LukaPersonFilmographyScreen(Screen):
                 pass
 
     def _paint_photo_cb(self, picInfo=None):
+        if self._is_closed() or "person_photo" not in self:
+            return
         try:
             ptr = self.picload.getData()
             if ptr and self["person_photo"].instance:
@@ -528,7 +732,21 @@ def open_cast_picker(session, people_list, api_client=None):
     session.openWithCallback(_on_pick, ChoiceBox, title="Select Cast / Crew Member", list=choices)
 
 
-class LukaTrendingScreen(Screen):
+class LukaTrendingScreen:
+    def __new__(cls, session, *args, **kwargs):
+        from Components.config import config
+        try:
+            view_style = config.plugins.LukaTV.category_view.value
+        except Exception:
+            view_style = "netflix"
+
+        if view_style in ("netflix", "vstream"):
+            from .netflix_browser import LukaNetflixTrendingScreen
+            return LukaNetflixTrendingScreen(session, *args, **kwargs)
+        return LukaTrendingSimpleScreen(session, *args, **kwargs)
+
+
+class LukaTrendingSimpleScreen(Screen):
     skin_template = """
     <screen name="LukaTrendingScreen" position="center,center" size="1920,1080" title="Trending (TMDB)" backgroundColor="transparent" flags="wfNoBorder">
         <ePixmap pixmap="/usr/lib/enigma2/python/Plugins/Extensions/LukaTV/skins/{theme}/bg_strip.png" position="0,0" size="1920,1080" zPosition="-1" alphatest="on" />
@@ -579,6 +797,7 @@ class LukaTrendingScreen(Screen):
         theme = _get_theme()
         self.skin = apply_skin_background(self.skin_template, theme).replace("{theme}", theme)
         Screen.__init__(self, session)
+        self._closed = False
         self.session = session
         self.api_client = api_client
         self.time_window = "week"
@@ -618,21 +837,46 @@ class LukaTrendingScreen(Screen):
         }, -1)
 
         self.onLayoutFinish.append(self._start_fetch)
+        self.onClose.append(self._on_close)
+
+    def _on_close(self):
+        self._closed = True
+
+    def _is_closed(self):
+        return getattr(self, "_closed", True) or not hasattr(self, "time_window")
 
     def _start_fetch(self):
-        self["status_label"].setText("Loading TMDB & account...")
+        if self._is_closed():
+            return
+        self["status_label"].setText("Loading TMDB trending...")
         win = self.time_window
-        threading.Thread(target=self._fetch_worker, args=(win,), daemon=True).start()
+        threading.Thread(target=self._fetch_trending_worker, args=(win,), daemon=True).start()
+        if self.match_index is None and self.api_client:
+            threading.Thread(target=self._fetch_account_index_worker, daemon=True).start()
 
-    def _fetch_worker(self, win):
+    def _fetch_trending_worker(self, win):
+        if self._is_closed():
+            return
         trend_res = fetch_tmdb_trending(win)
-        idx = self.match_index
-        if idx is None and self.api_client:
-            idx = build_account_match_index(self.api_client)
-        safe_call_from_thread(self._apply_trending_data, trend_res, idx, win)
+        if not self._is_closed():
+            safe_call_from_thread(self._apply_trending_data, trend_res, self.match_index, win)
+
+    def _fetch_account_index_worker(self):
+        if self._is_closed() or not self.api_client:
+            return
+        idx = build_account_match_index(self.api_client)
+        if not self._is_closed():
+            safe_call_from_thread(self._apply_match_index, idx)
+
+    def _apply_match_index(self, idx):
+        if self._is_closed():
+            return
+        self.match_index = idx
+        if self.all_trending:
+            self._apply_filter()
 
     def _apply_trending_data(self, trend_res, idx, win):
-        if win != self.time_window:
+        if self._is_closed() or win != self.time_window:
             return
         self.match_index = idx
         if not trend_res or not trend_res.get("ok"):
@@ -694,9 +938,16 @@ class LukaTrendingScreen(Screen):
             else:
                 download_image(poster_url, t_item.get("title", "trending"), self._show_poster, "poster", local)
         elif not poster_url:
-            self["poster_img"].hide()
+            from .asset_generator import get_default_card_path
+            fb = get_default_card_path()
+            if fb and os.path.exists(fb):
+                self._show_poster(fb)
+            else:
+                self["poster_img"].hide()
 
     def _show_poster(self, path):
+        if self._is_closed() or not hasattr(self, "picload"):
+            return
         if path and os.path.exists(path):
             try:
                 self.picload.setPara((scale_coord(260), scale_coord(390), 1, 1, False, 1, "#00000000"))
@@ -705,6 +956,8 @@ class LukaTrendingScreen(Screen):
                 pass
 
     def _paint_poster_cb(self, picInfo=None):
+        if self._is_closed() or "poster_img" not in self:
+            return
         try:
             ptr = self.picload.getData()
             if ptr and self["poster_img"].instance:
@@ -734,7 +987,7 @@ class LukaTrendingScreen(Screen):
         if not cur:
             return
         t_item, matched = cur[0]
-        if matched and _open_account_item(self.session, self.api_client, matched, t_item.get("media_type") == "tv"):
+        if matched and _open_account_item(self.session, self.api_client, matched, t_item.get("media_type") == "tv", t_item=t_item):
             return
         yr = f" ({t_item['year']})" if t_item.get("year") else ""
         rt = f" | ★ {t_item['rating']}" if t_item.get("rating") else ""

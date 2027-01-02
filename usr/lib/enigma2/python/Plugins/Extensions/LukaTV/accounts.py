@@ -19,12 +19,13 @@ from Components.MenuList import MenuList
 from Components.ScrollLabel import ScrollLabel
 from Components.config import config
 from enigma import eListboxPythonMultiContent, gFont, RT_HALIGN_LEFT, RT_HALIGN_CENTER, RT_VALIGN_CENTER, ePoint, eSize  # type: ignore
+from Screens.ChoiceBox import ChoiceBox
 from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 from .LukaTVKeyboard import LukaTVKeyboard as VirtualKeyBoard
 from twisted.internet import reactor  # type: ignore
 
-from .list_format import build_account_entry, get_cached_png
+from .list_format import build_account_entry, get_cached_png, get_icon_path
 from .m3u import M3uAPI
 from .res_utils import get_adapted_skin, is_hd, is_wqhd, scale_coord
 from .stalker import StalkerAPI
@@ -982,6 +983,199 @@ class LukaTVAddAccountScreen(Screen):
         self.close(acc)
 
 
+def _build_multi_delete_entry(title, is_selected, item_idx):
+    res = [item_idx]
+    icon_file = "check.png" if is_selected else "uncheck.png"
+    skins_dir = os.path.join(os.path.dirname(__file__), "skins")
+    icon_path = get_icon_path(skins_dir, icon_file)
+    png = get_cached_png(icon_path)
+    if png:
+        res.append((
+            eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST,
+            scale_coord(20), scale_coord(8), scale_coord(44), scale_coord(44), png
+        ))
+    else:
+        res.append((
+            eListboxPythonMultiContent.TYPE_TEXT,
+            scale_coord(20), 0, scale_coord(60), scale_coord(60),
+            0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, "[X]" if is_selected else "[ ]"
+        ))
+    res.append((
+        eListboxPythonMultiContent.TYPE_TEXT,
+        scale_coord(85), 0, scale_coord(1640), scale_coord(60),
+        0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, title
+    ))
+    return res
+
+
+class LukaTVMultiDeleteAccountsScreen(Screen):
+    skin_template = """
+    <screen name="LukaTVMultiDeleteAccountsScreen" position="center,center" size="1920,1080" title="Select Accounts to Delete" backgroundColor="transparent" flags="wfNoBorder">
+        <ePixmap pixmap="/usr/lib/enigma2/python/Plugins/Extensions/LukaTV/skins/{theme}/bg_strip.png" position="0,0" size="1920,1080" zPosition="-1" alphatest="on" />
+        <eLabel text="{version}" position="1600,30" size="250,45" font="Regular;30" foregroundColor="#AAAAAA" halign="right" transparent="1" />
+        <widget name="title_label" position="75,30" size="1500,90" font="Regular;54" halign="left" valign="center" transparent="1" />
+
+        <widget name="list" position="75,150" size="1770,720" scrollbarMode="showNever" selectionPixmap="/usr/lib/enigma2/python/Plugins/Extensions/LukaTV/skins/{theme}/sel177060.png" transparent="1" />
+        <eLabel position="1855,150" size="6,720" backgroundColor="#222222" zPosition="2" />
+        <widget name="scrollbar_thumb" position="1855,150" size="6,120" backgroundColor="{theme_hex}" zPosition="3" transparent="0" />
+        <widget name="row_beacon" position="61,158" size="8,44" backgroundColor="{theme_hex}" cornerRadius="4" zPosition="4" transparent="0" />
+
+        <widget name="info" position="75,930" size="1770,45" font="Regular;34" halign="center" transparent="1" />
+
+        <eLabel position="75,990" size="280,50" backgroundColor="#1a222c" cornerRadius="8" zPosition="1" />
+        <eLabel position="75,1034" size="280,6" backgroundColor="#e53935" cornerRadius="3" zPosition="2" />
+        <widget name="key_red" position="75,990" size="280,44" font="Regular;26" halign="center" valign="center" foregroundColor="#FFFFFF" transparent="1" zPosition="3" />
+
+        <eLabel position="375,990" size="280,50" backgroundColor="#1a222c" cornerRadius="8" zPosition="1" />
+        <eLabel position="375,1034" size="280,6" backgroundColor="#43a047" cornerRadius="3" zPosition="2" />
+        <widget name="key_green" position="375,990" size="280,44" font="Regular;26" halign="center" valign="center" foregroundColor="#FFFFFF" transparent="1" zPosition="3" />
+
+        <eLabel position="675,990" size="250,50" backgroundColor="#1a222c" cornerRadius="8" zPosition="1" />
+        <eLabel position="675,1034" size="250,6" backgroundColor="#fdd835" cornerRadius="3" zPosition="2" />
+        <widget name="key_yellow" position="675,990" size="250,44" font="Regular;26" halign="center" valign="center" foregroundColor="#FFFFFF" transparent="1" zPosition="3" />
+    </screen>
+    """
+
+    def __init__(self, session, acc_type, account_entries):
+        from .asset_generator import ListSelectionAnimator, apply_skin_background, get_theme_hex
+        theme_hex = get_theme_hex()
+        self.skin = apply_skin_background(self.skin_template, get_theme()).replace(
+            "{theme}", get_theme()).replace("{version}", PLUGIN_VERSION).replace("{theme_hex}", theme_hex)
+        Screen.__init__(self, session)
+        self.session = session
+        self.acc_type = acc_type
+        self.account_entries = list(account_entries or [])
+        self.selected_indices = set()
+        self.menu_entries = []
+
+        self["title_label"] = Label(f"Select {acc_type.upper()} Accounts to Delete")
+        self["info"] = Label(
+            "OK: Toggle Select | RED: Delete Selected | GREEN: Select/Deselect All | EXIT: Cancel")
+        self["key_red"] = Label("Delete (0)")
+        self["key_green"] = Label("Select All")
+        self["key_yellow"] = Label("Cancel")
+        self["scrollbar_thumb"] = Label()
+        self["row_beacon"] = Label()
+        self["row_beacon"].hide()
+
+        self["list"] = MenuList([], enableWrapAround=True, content=eListboxPythonMultiContent)
+        self["list"].l.setFont(0, gFont("Regular", scale_coord(32)))
+        self["list"].l.setItemHeight(scale_coord(60))
+
+        self.list_animator = ListSelectionAnimator(
+            self["list"], 1770, 60,
+            beacon_widget=self["row_beacon"],
+            list_x=75, list_y=150, visible_rows=12,
+            scrollbar_widget=self["scrollbar_thumb"],
+            sb_x=1855, sb_y=150, sb_w=6, sb_h=720
+        )
+        self["list"].onSelectionChanged.append(self.update_scrollbar)
+        self.onClose.append(self.list_animator.stop)
+
+        self["actions"] = ActionMap(["OkCancelActions", "ColorActions"], {
+            "ok": self.toggle_current,
+            "red": self.confirm_delete_selected,
+            "green": self.toggle_select_all,
+            "yellow": self.cancel_screen,
+            "cancel": self.cancel_screen,
+        }, -1)
+
+        self.onLayoutFinish.append(self.render_list)
+
+    def render_list(self):
+        self.menu_entries = []
+        for idx, acc in enumerate(self.account_entries):
+            name = acc.get("name") or f"Account #{idx + 1}"
+            if self.acc_type == "xtream":
+                label = f"{idx + 1}. {name} ({acc.get('username', '')})"
+            elif self.acc_type == "stalker":
+                label = f"{idx + 1}. {name}"
+            else:
+                label = f"{idx + 1}. {name}"
+            self.menu_entries.append(
+                _build_multi_delete_entry(label, idx in self.selected_indices, idx)
+            )
+        self["list"].setList(self.menu_entries)
+        self["key_red"].setText(f"Delete ({len(self.selected_indices)})")
+        if self.account_entries and len(self.selected_indices) == len(self.account_entries):
+            self["key_green"].setText("Deselect All")
+        else:
+            self["key_green"].setText("Select All")
+        self.update_scrollbar()
+
+    def update_scrollbar(self):
+        total = len(self.menu_entries)
+        idx = self["list"].getSelectedIndex() if self.get("list") else 0
+        if hasattr(self, "list_animator") and self.list_animator.handle_selection(idx, total):
+            return
+        if not self.get("scrollbar_thumb") or not self["scrollbar_thumb"].instance:
+            return
+        visible = 12
+        bar_h = scale_coord(720)
+        bar_y = scale_coord(150)
+        bar_x = scale_coord(1855)
+        bar_w = scale_coord(6)
+        if total <= visible:
+            self["scrollbar_thumb"].instance.move(ePoint(bar_x, bar_y))
+            self["scrollbar_thumb"].instance.resize(eSize(bar_w, bar_h))
+        else:
+            thumb_height = max(scale_coord(40), int(bar_h * (visible / float(total))))
+            scroll_range = bar_h - thumb_height
+            percent = float(idx) / float(total - 1) if total > 1 else 0
+            thumb_y = bar_y + int(percent * scroll_range)
+            self["scrollbar_thumb"].instance.move(ePoint(bar_x, thumb_y))
+            self["scrollbar_thumb"].instance.resize(eSize(bar_w, thumb_height))
+
+    def toggle_current(self):
+        cur = self["list"].getCurrent()
+        if not cur:
+            return
+        idx = cur[0]
+        if idx in self.selected_indices:
+            self.selected_indices.remove(idx)
+        else:
+            self.selected_indices.add(idx)
+        sel_pos = self["list"].getSelectedIndex()
+        self.render_list()
+        self["list"].moveToIndex(sel_pos)
+
+    def toggle_select_all(self):
+        if self.account_entries and len(self.selected_indices) == len(self.account_entries):
+            self.selected_indices.clear()
+        else:
+            self.selected_indices = set(range(len(self.account_entries)))
+        sel_pos = self["list"].getSelectedIndex()
+        self.render_list()
+        if self.menu_entries:
+            self["list"].moveToIndex(sel_pos)
+
+    def confirm_delete_selected(self):
+        if not self.selected_indices:
+            self.session.open(
+                MessageBox,
+                "No accounts selected. Press OK to select accounts.",
+                MessageBox.TYPE_INFO,
+                timeout=3
+            )
+            return
+        count = len(self.selected_indices)
+        label = self.acc_type.upper()
+        self.session.openWithCallback(
+            self._on_delete_confirmed,
+            MessageBox,
+            f"Are you sure you want to delete {count} selected {label} account(s)?",
+            MessageBox.TYPE_YESNO,
+            default=False
+        )
+
+    def _on_delete_confirmed(self, confirmed):
+        if confirmed:
+            self.close(sorted(self.selected_indices))
+
+    def cancel_screen(self):
+        self.close(None)
+
+
 class LukaTVAccountSelectScreen(Screen):
     skin_template = """
     <screen name="LukaTVAccountSelectScreen" position="center,center" size="1920,1080" title="Select Account" backgroundColor="transparent" flags="wfNoBorder">
@@ -1427,31 +1621,149 @@ class LukaTVAccountSelectScreen(Screen):
                 self.session.openWithCallback(
                     self.mac_entered, VirtualKeyBoard, title="Enter MAC Address (00:1A:79...):", is_mac=True)
 
-    # --- Delete Logic ---
+    # --- Delete Logic (Single / Multi-Select / Delete All) ---
     def delete_account_prompt(self):
-        current = self["list"].getCurrent()
-        if not current:
+        acc_list = self.accounts_data.get(self.acc_type, [])
+        if not acc_list:
             return
-        self.acc_to_delete = current[0]
+
+        current = self["list"].getCurrent()
+        current_idx = self["list"].getSelectedIndex() if current else -1
+        self.acc_to_delete = current[0] if current else None
+        self.acc_to_delete_idx = current_idx
+
+        type_label = "M3U" if self.acc_type == "m3u" else self.acc_type.upper()
+        total_count = len(acc_list)
+        choices = []
+        if self.acc_to_delete:
+            choices.append((f"Delete Highlighted: {self.acc_to_delete.get('name', 'Account')}", "single"))
+        choices.append(("Select Multiple Accounts to Delete...", "multi"))
+        choices.append((f"Delete ALL {type_label} Accounts ({total_count})", "all"))
+
         self.session.openWithCallback(
-            self.confirm_delete, MessageBox, f"Are you sure you want to delete:\n{self.acc_to_delete.get('name')}?", MessageBox.TYPE_YESNO)
+            self._on_delete_mode_chosen,
+            ChoiceBox,
+            title=f"Delete {type_label} Accounts",
+            list=choices
+        )
+
+    def _on_delete_mode_chosen(self, choice):
+        if not choice or len(choice) < 2:
+            return
+        mode = choice[1]
+        acc_list = self.accounts_data.get(self.acc_type, [])
+        total_count = len(acc_list)
+        type_label = "M3U" if self.acc_type == "m3u" else self.acc_type.upper()
+
+        if mode == "single":
+            if not getattr(self, "acc_to_delete", None):
+                return
+            self.session.openWithCallback(
+                self.confirm_delete,
+                MessageBox,
+                f"Are you sure you want to delete:\n{self.acc_to_delete.get('name')}?",
+                MessageBox.TYPE_YESNO
+            )
+        elif mode == "multi":
+            self.session.openWithCallback(
+                self._on_multi_delete_confirmed,
+                LukaTVMultiDeleteAccountsScreen,
+                self.acc_type,
+                list(acc_list)
+            )
+        elif mode == "all":
+            self.session.openWithCallback(
+                self._on_delete_all_confirmed,
+                MessageBox,
+                f"Are you sure you want to delete ALL {total_count} {type_label} account(s)?\nThis cannot be undone!",
+                MessageBox.TYPE_YESNO,
+                default=False
+            )
 
     def confirm_delete(self, result):
-        if result:
-            acc_type = self.acc_to_delete.get("_type")
-            if acc_type == "m3u":
-                filepath = self.acc_to_delete.get("filepath")
-                if filepath and os.path.exists(filepath):
-                    os.remove(filepath)
-                self.accounts_data = self.load_accounts()
-                self.render_list()
+        if not result or not getattr(self, "acc_to_delete", None):
+            return
+        acc_type = self.acc_to_delete.get("_type") or self.acc_type
+        if acc_type == "m3u":
+            filepath = self.acc_to_delete.get("filepath")
+            if filepath and os.path.exists(filepath):
+                os.remove(filepath)
+            self.accounts_data = self.load_accounts()
+            self.render_list()
+        else:
+            acc_list = self.accounts_data.get(acc_type, [])
+            idx = getattr(self, "acc_to_delete_idx", -1)
+            if 0 <= idx < len(acc_list) and (
+                acc_list[idx] is self.acc_to_delete
+                or acc_list[idx].get("name") == self.acc_to_delete.get("name")
+            ):
+                acc_list.pop(idx)
             else:
-                for item in self.accounts_data[acc_type]:
-                    if item.get("name") == self.acc_to_delete.get("name"):
-                        self.accounts_data[acc_type].remove(item)
+                for i, item in enumerate(acc_list):
+                    if item is self.acc_to_delete or item.get("name") == self.acc_to_delete.get("name"):
+                        acc_list.pop(i)
                         break
-                self.save_accounts()
-                self.render_list()
+            self.save_accounts()
+            self.render_list()
+
+    def _on_multi_delete_confirmed(self, indices):
+        if not indices:
+            return
+        acc_list = self.accounts_data.get(self.acc_type, [])
+        deleted = 0
+        type_label = "M3U" if self.acc_type == "m3u" else self.acc_type.upper()
+        for idx in sorted(set(indices), reverse=True):
+            if 0 <= idx < len(acc_list):
+                if self.acc_type == "m3u":
+                    filepath = acc_list[idx].get("filepath")
+                    if filepath and os.path.exists(filepath):
+                        try:
+                            os.remove(filepath)
+                            deleted += 1
+                        except Exception:
+                            pass
+                else:
+                    acc_list.pop(idx)
+                    deleted += 1
+        if self.acc_type == "m3u":
+            self.accounts_data = self.load_accounts()
+        else:
+            self.save_accounts()
+        self.render_list()
+        self.session.open(
+            MessageBox,
+            f"Deleted {deleted} {type_label} account(s).",
+            MessageBox.TYPE_INFO,
+            timeout=3
+        )
+
+    def _on_delete_all_confirmed(self, confirmed):
+        if not confirmed:
+            return
+        acc_list = self.accounts_data.get(self.acc_type, [])
+        type_label = "M3U" if self.acc_type == "m3u" else self.acc_type.upper()
+        deleted = 0
+        if self.acc_type == "m3u":
+            for acc in list(acc_list):
+                filepath = acc.get("filepath")
+                if filepath and os.path.exists(filepath):
+                    try:
+                        os.remove(filepath)
+                        deleted += 1
+                    except Exception:
+                        pass
+            self.accounts_data = self.load_accounts()
+        else:
+            deleted = len(acc_list)
+            self.accounts_data[self.acc_type] = []
+            self.save_accounts()
+        self.render_list()
+        self.session.open(
+            MessageBox,
+            f"Deleted {deleted} {type_label} account(s).",
+            MessageBox.TYPE_INFO,
+            timeout=3
+        )
 
     def connect_account(self):
         current = self["list"].getCurrent()

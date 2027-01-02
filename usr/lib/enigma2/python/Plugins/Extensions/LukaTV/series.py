@@ -236,9 +236,12 @@ class LukaSeriesCategoriesScreen:
         try:
             view_style = config.plugins.LukaTV.category_view.value
         except Exception:
-            view_style = "simple"
+            view_style = "netflix"
 
-        if view_style == "cards":
+        if view_style in ("netflix", "vstream"):
+            from .netflix_browser import LukaNetflixCategoryScreen
+            return LukaNetflixCategoryScreen(session, *args, category_type="series", **kwargs)
+        elif view_style == "cards":
             return LukaSeriesCardsScreen(session, *args, **kwargs)
         else:
             return LukaSeriesCategoriesSimpleScreen(session, *args, **kwargs)
@@ -856,7 +859,8 @@ class LukaSeriesCardsScreen(Screen):
                     self.card_favs[i].hide()
 
                 poster_url = item.get("poster") or item.get("stream_icon")
-                fallback_path = "/usr/lib/enigma2/python/Plugins/Extensions/LukaTV/skins/fallback_poster.png"
+                from .asset_generator import get_default_card_path
+                fallback_path = get_default_card_path()
 
                 if poster_url:
                     local_path = get_image_path(poster_url, raw_name, "poster")
@@ -887,7 +891,8 @@ class LukaSeriesCardsScreen(Screen):
 
     def load_poster_native(self, idx, path):
         if not (path and os.path.exists(path) and os.path.getsize(path) > 100):
-            path = "/usr/lib/enigma2/python/Plugins/Extensions/LukaTV/skins/fallback_poster.png"
+            from .asset_generator import get_default_card_path
+            path = get_default_card_path()
         if os.path.exists(path):
             try:
                 if idx < len(self.card_imgs) and self.card_imgs[idx].instance:
@@ -910,8 +915,9 @@ class LukaSeriesCardsScreen(Screen):
                 self.card_imgs[idx].instance.setScale(1)
             self.card_imgs[idx].show()
         else:
-            fallback_path = "/usr/lib/enigma2/python/Plugins/Extensions/LukaTV/skins/fallback_poster.png"
-            if os.path.exists(fallback_path):
+            from .asset_generator import get_default_card_path
+            fallback_path = get_default_card_path()
+            if fallback_path and os.path.exists(fallback_path):
                 try:
                     self.picloads[idx].startDecode(fallback_path)
                 except Exception:
@@ -1696,11 +1702,11 @@ class LukaSeriesListScreen(Screen):
         if not self.current_poster_data:
             return
         poster_url, raw_name = self.current_poster_data
-
-        fallback_path = "/usr/lib/enigma2/python/Plugins/Extensions/LukaTV/skins/fallback_poster.png"
+        from .asset_generator import get_default_card_path
+        fallback_path = get_default_card_path()
         if poster_url and poster_url.startswith("http"):
             local_path = get_image_path(poster_url, raw_name, "poster")
-            if os.path.exists(local_path):
+            if os.path.exists(local_path) and os.path.getsize(local_path) > 100:
                 self.show_poster(local_path)
             else:
                 self.show_poster(fallback_path)
@@ -1714,9 +1720,10 @@ class LukaSeriesListScreen(Screen):
         self.show_poster(local_path)
 
     def show_poster(self, local_path):
-        if not os.path.exists(local_path):
-            local_path = "/usr/lib/enigma2/python/Plugins/Extensions/LukaTV/skins/fallback_poster.png"
-        if os.path.exists(local_path):
+        if not (local_path and os.path.exists(local_path) and os.path.getsize(local_path) > 100):
+            from .asset_generator import get_default_card_path
+            local_path = get_default_card_path()
+        if local_path and os.path.exists(local_path):
             self.picload.setPara(
                 (scale_coord(300), scale_coord(450), 1, 1, False, 1, "#00000000"))
             self.picload.startDecode(local_path)
@@ -1807,7 +1814,21 @@ class LukaSeriesListScreen(Screen):
                               series_info=s_info)
 
 
-class LukaSeasonsScreen(Screen):
+class LukaSeasonsScreen:
+    def __new__(cls, session, *args, **kwargs):
+        from Components.config import config
+        try:
+            view_style = config.plugins.LukaTV.category_view.value
+        except Exception:
+            view_style = "netflix"
+
+        if view_style in ("netflix", "vstream"):
+            from .netflix_browser import LukaNetflixSeasonsScreen
+            return LukaNetflixSeasonsScreen(session, *args, **kwargs)
+        return LukaSeasonsSimpleScreen(session, *args, **kwargs)
+
+
+class LukaSeasonsSimpleScreen(Screen):
     def __init__(self, session, api_client, series_id, series_name, poster_url="", tmdb_data=None, series_info=None):
         from .asset_generator import apply_skin_background
         self.skin = apply_skin_background(COMMON_LIST_SKIN, get_theme()).replace("{screen_name}", self.__class__.__name__).replace(
@@ -1816,11 +1837,16 @@ class LukaSeasonsScreen(Screen):
         self.session = session
         self.api_client = api_client
         self.series_id = series_id
+        self.raw_series_name = str(series_name or "")
         self.series_info = series_info or clean_series_title_and_info(
-            series_name)
-        self.series_name = self.series_info.get("clean_title", series_name)
-        self.poster_url = poster_url
+            self.raw_series_name)
+        self.series_name = self.series_info.get("clean_title", self.raw_series_name)
         self.tmdb_data = tmdb_data or {}
+        self.poster_url = poster_url or (
+            f"https://image.tmdb.org/t/p/w500{self.tmdb_data['poster_path']}"
+            if isinstance(self.tmdb_data, dict) and self.tmdb_data.get("poster_path") else ""
+        )
+        self._closed = False
 
         self["title_label"] = Label(f"{self.series_name} - Seasons")
         self["info"] = Label("Select a Season")
@@ -1880,11 +1906,16 @@ class LukaSeasonsScreen(Screen):
             sb_x=570, sb_y=150, sb_w=5, sb_h=800
         )
         self["list"].onSelectionChanged.append(self.update_scrollbar)
-        self.onClose.append(self.list_animator.stop)
+        self.onClose.append(self._on_close)
 
         self["actions"] = ActionMap(
             ["SetupActions"], {"ok": self.item_selected, "cancel": self.close}, -1)
         self.onLayoutFinish.append(self.load_seasons)
+
+    def _on_close(self):
+        self._closed = True
+        if hasattr(self, "list_animator"):
+            self.list_animator.stop()
 
     def load_seasons(self):
         self.list = []
@@ -1899,29 +1930,68 @@ class LukaSeasonsScreen(Screen):
                 return
 
             for s in seasons:
-                item_data = {"type": "season", "season_num": s.get(
-                    "season_num"), "name": s.get("name")}
+                item_data = {
+                    "type": "season",
+                    "season_num": s.get("season_num"),
+                    "name": s.get("name"),
+                    "poster": s.get("poster") or self.poster_url,
+                }
                 self.list.append(build_narrow_list_entry(
                     s.get("name", f"Season {s.get('season_num')}"), item_data))
 
         self["list"].setList(self.list)
         self.update_scrollbar()
 
+        from .asset_generator import get_default_card_path
+        fallback_path = get_default_card_path()
+        self.picload = ePicLoad()
+        self.picload.PictureData.get().append(self.paint_poster_cb)
         if self.poster_url:
-            local_path = get_image_path(
-                self.poster_url, self.series_name, "poster")
-            if not os.path.exists(local_path):
-                local_path = "/usr/lib/enigma2/python/Plugins/Extensions/LukaTV/skins/fallback_poster.png"
+            cached = ""
+            for cand in (self.series_name, self.raw_series_name):
+                if not cand:
+                    continue
+                cp = get_image_path(self.poster_url, cand, "poster")
+                if cp and os.path.exists(cp) and os.path.getsize(cp) > 100:
+                    cached = cp
+                    break
+            if cached:
+                self._decode_poster(cached)
+            else:
+                self._decode_poster(fallback_path)
+                from .image_cache import download_image
+                local_path = get_image_path(self.poster_url, self.series_name or self.raw_series_name, "poster")
+                download_image(
+                    self.poster_url,
+                    self.series_name or self.raw_series_name,
+                    self._on_poster_downloaded,
+                    "poster",
+                    local_path,
+                )
+        else:
+            self._decode_poster(fallback_path)
 
-            self.picload = ePicLoad()
-            self.picload.PictureData.get().append(self.paint_poster_cb)
+    def _on_poster_downloaded(self, path):
+        if getattr(self, "_closed", True) or not hasattr(self, "picload"):
+            return
+        self._decode_poster(path)
+
+    def _decode_poster(self, local_path):
+        if getattr(self, "_closed", True) or not hasattr(self, "picload"):
+            return
+        if not (local_path and os.path.exists(local_path) and os.path.getsize(local_path) > 100):
+            from .asset_generator import get_default_card_path
+            local_path = get_default_card_path()
+        if local_path and os.path.exists(local_path):
             self.picload.setPara(
                 (scale_coord(300), scale_coord(450), 1, 1, False, 1, "#00000000"))
             self.picload.startDecode(local_path)
 
     def paint_poster_cb(self, picInfo=None):
+        if getattr(self, "_closed", True) or "poster" not in self:
+            return
         ptr = self.picload.getData()
-        if ptr:
+        if ptr and self["poster"].instance:
             self["poster"].instance.setPixmap(ptr)
             self["poster"].show()
 
@@ -1953,7 +2023,8 @@ class LukaSeasonsScreen(Screen):
     def _open_episodes_bypass(self):
         self.session.openWithCallback(self.close, LukaEpisodesScreen, self.api_client, mode="season",
                                       episodes=self.raw_episodes, title=self.series_name, poster_url=self.poster_url,
-                                      tmdb_data=self.tmdb_data, series_id=self.series_id, series_info=self.series_info)
+                                      tmdb_data=self.tmdb_data, series_id=self.series_id, series_info=self.series_info,
+                                      series_name=self.series_name)
 
     def item_selected(self):
         current = self["list"].getCurrent()
@@ -1962,14 +2033,30 @@ class LukaSeasonsScreen(Screen):
             season_num = item_data.get("season_num")
             episodes_for_season = [
                 ep for ep in self.raw_episodes if ep.get("season_num") == season_num]
+            s_poster = item_data.get("poster") or self.poster_url
             self.session.open(LukaEpisodesScreen, self.api_client, mode="season", episodes=episodes_for_season,
-                              title=f"{self.series_name} - {item_data.get('name')}", poster_url=self.poster_url,
-                              tmdb_data=self.tmdb_data, series_id=self.series_id, series_info=self.series_info)
+                              title=f"{self.series_name} - {item_data.get('name')}", poster_url=s_poster,
+                              tmdb_data=self.tmdb_data, series_id=self.series_id, series_info=self.series_info,
+                              series_name=self.series_name)
 
 
-class LukaEpisodesScreen(Screen):
-    # FIX: Add series_id="" to the __init__ parameters
-    def __init__(self, session, api_client, mode="season", episodes=None, title="Episodes", poster_url="", tmdb_data=None, series_id="", series_info=None):
+class LukaEpisodesScreen:
+    def __new__(cls, session, *args, **kwargs):
+        from Components.config import config
+        try:
+            view_style = config.plugins.LukaTV.category_view.value
+        except Exception:
+            view_style = "netflix"
+
+        if view_style in ("netflix", "vstream"):
+            from .netflix_browser import LukaNetflixEpisodesScreen
+            return LukaNetflixEpisodesScreen(session, *args, **kwargs)
+        return LukaEpisodesSimpleScreen(session, *args, **kwargs)
+
+
+class LukaEpisodesSimpleScreen(Screen):
+    # FIX: Unified signature shared with LukaNetflixEpisodesScreen
+    def __init__(self, session, api_client, mode="season", episodes=None, title="Episodes", poster_url="", tmdb_data=None, series_id="", series_info=None, series_name="", all_seasons=None, all_episodes=None, current_season_num=None):
         from .asset_generator import apply_skin_background
         self.skin = apply_skin_background(COMMON_LIST_SKIN, get_theme()).replace("{screen_name}", self.__class__.__name__).replace(
             "{theme}", get_theme()).replace("{version}", PLUGIN_VERSION)
@@ -1978,12 +2065,19 @@ class LukaEpisodesScreen(Screen):
         self.api_client = api_client
         self.mode = mode
         self.episodes = episodes or []
-        self.series_info = series_info or clean_series_title_and_info(title)
+        self.raw_series_name = str(series_name or title.split(" - ")[0] or "")
+        self.series_info = series_info or clean_series_title_and_info(self.raw_series_name or title)
+        self.series_name = str(series_name or self.series_info.get("clean_title") or self.raw_series_name)
         self.screen_title = title
         self.category_type = "series"
-        self.poster_url = poster_url
         self.tmdb_data = tmdb_data or {}
+        self.poster_url = poster_url or (
+            f"https://image.tmdb.org/t/p/w500{self.tmdb_data['poster_path']}"
+            if isinstance(self.tmdb_data, dict) and self.tmdb_data.get("poster_path") else ""
+        )
         self.series_id = series_id
+        self._closed = False
+        self._last_poster_key = ""
 
         self["title_label"] = Label(self.screen_title)
         self["info"] = Label("Press OK to Play")
@@ -2045,11 +2139,61 @@ class LukaEpisodesScreen(Screen):
             ]
         )
         self["list"].onSelectionChanged.append(self.selection_changed)
-        self.onClose.append(self.list_animator.stop)
+        self.onClose.append(self._on_close)
 
         self["actions"] = ActionMap(
             ["SetupActions"], {"ok": self.play_episode, "cancel": self.close}, -1)
         self.onLayoutFinish.append(self.load_episodes)
+
+    def _on_close(self):
+        self._closed = True
+        if hasattr(self, "list_animator"):
+            self.list_animator.stop()
+
+    def _show_episode_or_series_poster(self, p_url, ep_raw_name=""):
+        if getattr(self, "_closed", True) or not hasattr(self, "picload"):
+            return
+        from .asset_generator import get_default_card_path
+        key = f"{p_url}|{ep_raw_name}"
+        if key == getattr(self, "_last_poster_key", ""):
+            return
+        self._last_poster_key = key
+        fallback_path = get_default_card_path()
+        if p_url:
+            cached = ""
+            for cand in (ep_raw_name, self.series_name, self.raw_series_name):
+                if not cand:
+                    continue
+                cp = get_image_path(p_url, cand, "poster")
+                if cp and os.path.exists(cp) and os.path.getsize(cp) > 100:
+                    cached = cp
+                    break
+            if cached:
+                self._decode_poster(cached)
+            else:
+                self._decode_poster(fallback_path)
+                from .image_cache import download_image
+                cache_name = self.series_name or self.raw_series_name or ep_raw_name or "episode"
+                local_path = get_image_path(p_url, cache_name, "poster")
+                download_image(p_url, cache_name, self._on_poster_downloaded, "poster", local_path)
+        else:
+            self._decode_poster(fallback_path)
+
+    def _on_poster_downloaded(self, path):
+        if getattr(self, "_closed", True) or not hasattr(self, "picload"):
+            return
+        self._decode_poster(path)
+
+    def _decode_poster(self, local_path):
+        if getattr(self, "_closed", True) or not hasattr(self, "picload"):
+            return
+        if not (local_path and os.path.exists(local_path) and os.path.getsize(local_path) > 100):
+            from .asset_generator import get_default_card_path
+            local_path = get_default_card_path()
+        if local_path and os.path.exists(local_path):
+            self.picload.setPara(
+                (scale_coord(300), scale_coord(450), 1, 1, False, 1, "#00000000"))
+            self.picload.startDecode(local_path)
 
     def selection_changed(self):
         self.update_scrollbar()
@@ -2067,6 +2211,9 @@ class LukaEpisodesScreen(Screen):
             self["series_lang"].setText(lang)
             self["series_season"].setText(season)
             self["series_episode"].setText(episode)
+            if hasattr(self, "picload"):
+                ep_poster = item_data.get("poster") or self.poster_url
+                self._show_episode_or_series_poster(ep_poster, raw)
 
     def load_episodes(self):
         self.list = []
@@ -2077,6 +2224,9 @@ class LukaEpisodesScreen(Screen):
         if not self.episodes:
             self["info"].setText("No episodes found.")
             return
+
+        if not self.poster_url and self.episodes:
+            self.poster_url = self.episodes[0].get("poster") or ""
 
         for ep in self.episodes:
             raw_ep_name = ep.get("name", "Unknown Episode")
@@ -2095,34 +2245,23 @@ class LukaEpisodesScreen(Screen):
                 "ep_info": ep_info,
                 "url": ep.get("url"),
                 "cmd": ep.get("cmd"),
-                "poster": ep.get("poster") or self.poster_url
+                "poster": ep.get("poster") or self.poster_url,
+                "series_poster": self.poster_url,
+                "series_name": self.series_name,
+                "plot": ep.get("plot", "") or "",
             }
             self.list.append(build_narrow_list_entry(display_title, item_data))
 
+        self.picload = ePicLoad()
+        self.picload.PictureData.get().append(self.paint_poster_cb)
         self["list"].setList(self.list)
         self.selection_changed()
 
-        # FIX: Robustly use the Series Name to find the globally cached poster!
-        raw_name = self.series_name if hasattr(
-            self, 'series_name') else self.screen_title.split(" -")[0]
-        p_url = self.poster_url if self.poster_url else (
-            self.episodes[0].get("poster") if self.episodes else "")
-
-        local_path = "/usr/lib/enigma2/python/Plugins/Extensions/LukaTV/skins/fallback_poster.png"
-        if p_url:
-            cached_path = get_image_path(p_url, raw_name, "poster")
-            if os.path.exists(cached_path):
-                local_path = cached_path
-
-        self.picload = ePicLoad()
-        self.picload.PictureData.get().append(self.paint_poster_cb)
-        self.picload.setPara(
-            (scale_coord(300), scale_coord(450), 1, 1, False, 1, "#00000000"))
-        self.picload.startDecode(local_path)
-
     def paint_poster_cb(self, picInfo=None):
+        if getattr(self, "_closed", True) or "poster" not in self:
+            return
         ptr = self.picload.getData()
-        if ptr:
+        if ptr and self["poster"].instance:
             self["poster"].instance.setPixmap(ptr)
             self["poster"].show()
 
@@ -2229,7 +2368,7 @@ class LukaEpisodesScreen(Screen):
             title=item_data.get("name", "Episode"),
             stream_url=play_url,
             user_agent=user_agent,
-            picon_url=item_data.get("poster", ""),
+            picon_url=item_data.get("poster") or getattr(self, "poster_url", ""),
             stream_type="series",
             stream_id=item_data.get("stream_id", "unknown"),
             playlist=playlist,

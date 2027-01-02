@@ -152,10 +152,19 @@ class XtreamAPI:
 
         seasons, episodes = [], []
         if isinstance(res, dict):
+            series_info_dict = res.get("info") if isinstance(res.get("info"), dict) else {}
+            series_cover = series_info_dict.get("cover") or ""
             if "seasons" in res:
                 for season in res["seasons"]:
-                    seasons.append({"season_num": season.get("season_number", 1), "name": season.get(
-                        "name", f"Season {season.get('season_number', 1)}")})
+                    s_num = season.get("season_number", 1)
+                    seasons.append({
+                        "season_num": s_num,
+                        "name": season.get("name", f"Season {s_num}"),
+                        "poster": season.get("cover_big") or season.get("cover") or series_cover,
+                        "overview": season.get("overview", "") or "",
+                        "air_date": season.get("air_date", "") or "",
+                        "episode_count": season.get("episode_count", 0) or 0,
+                    })
             if "episodes" in res and isinstance(res["episodes"], dict):
                 for season_num, eps in res["episodes"].items():
                     try:
@@ -166,8 +175,18 @@ class XtreamAPI:
                         stream_id = str(ep.get("id", ""))
                         ext = ep.get("container_extension", "mp4")
                         play_url = f"{self.stream_base}series/{self.username}/{self.password}/{stream_id}.{ext}"
-                        episodes.append({"season_num": s_num, "stream_id": stream_id, "name": ep.get(
-                            "title", f"Episode {ep.get('episode_num', '')}"), "url": play_url})
+                        ep_info = ep.get("info") if isinstance(ep.get("info"), dict) else {}
+                        episodes.append({
+                            "season_num": s_num,
+                            "stream_id": stream_id,
+                            "name": ep.get("title", f"Episode {ep.get('episode_num', '')}"),
+                            "url": play_url,
+                            "poster": ep_info.get("movie_image") or series_cover,
+                            "plot": ep_info.get("plot", "") or "",
+                            "duration": ep_info.get("duration", "") or "",
+                            "rating": ep_info.get("rating", "") or "",
+                            "episode_num": ep.get("episode_num", ""),
+                        })
 
         if seasons or episodes:
             set_api_cache(cache_key, [seasons, episodes])

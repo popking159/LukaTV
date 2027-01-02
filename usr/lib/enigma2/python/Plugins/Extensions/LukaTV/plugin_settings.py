@@ -159,7 +159,8 @@ config.plugins.LukaTV.media_info_style = ConfigSelection(default="netflix", choi
     ("hide", "Hidden")
 ])
 
-config.plugins.LukaTV.category_view = ConfigSelection(default="cards", choices=[
+config.plugins.LukaTV.category_view = ConfigSelection(default="netflix", choices=[
+    ("netflix", "Netflix Single Row + Sidebar"),
     ("cards", "Cards Grid View"),
     ("simple", "Simple List View")
 ])

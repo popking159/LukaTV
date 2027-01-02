@@ -679,18 +679,30 @@ class LukaMediaActionScreen(Screen):
         self.session.open(MessageBox, msg, MessageBox.TYPE_INFO, timeout=5)
 
     def load_poster(self):
+        from .asset_generator import get_default_card_path
         poster_url = self.item_data.get(
-            "poster") or self.item_data.get("stream_icon")
+            "poster") or self.item_data.get("stream_icon") or self.item_data.get("series_poster")
         raw_name = self.item_data.get("name", "Unknown")
-        fallback_path = "/usr/lib/enigma2/python/Plugins/Extensions/LukaTV/skins/fallback_poster.png"
+        fallback_path = get_default_card_path()
 
         if poster_url:
-            local_path = get_image_path(poster_url, raw_name, "poster")
-            if os.path.exists(local_path) and os.path.getsize(local_path) > 100:
-                self._decode_poster(local_path)
+            cached_path = ""
+            for cand in (raw_name, self.item_data.get("series_name", ""), self.item_data.get("clean_name", "")):
+                if not cand:
+                    continue
+                try:
+                    cp = get_image_path(poster_url, cand, "poster")
+                    if cp and os.path.exists(cp) and os.path.getsize(cp) > 100:
+                        cached_path = cp
+                        break
+                except Exception:
+                    pass
+            if cached_path:
+                self._decode_poster(cached_path)
             else:
+                local_path = get_image_path(poster_url, self.item_data.get("series_name") or raw_name, "poster")
                 self._decode_poster(fallback_path)
-                download_image(poster_url, raw_name,
+                download_image(poster_url, self.item_data.get("series_name") or raw_name,
                                self.on_poster_downloaded, "poster", local_path)
         else:
             self._decode_poster(fallback_path)
@@ -700,8 +712,9 @@ class LukaMediaActionScreen(Screen):
 
     def _decode_poster(self, path):
         if not (path and os.path.exists(path) and os.path.getsize(path) > 100):
-            path = "/usr/lib/enigma2/python/Plugins/Extensions/LukaTV/skins/fallback_poster.png"
-        if os.path.exists(path):
+            from .asset_generator import get_default_card_path
+            path = get_default_card_path()
+        if path and os.path.exists(path):
             if "poster" in self and self["poster"].instance:
                 sz = self["poster"].instance.size()
                 pw = sz.width() or scale_coord(300)

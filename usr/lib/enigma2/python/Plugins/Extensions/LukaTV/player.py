@@ -1800,24 +1800,34 @@ class LukaTVPlayer(Screen, InfoBarAudioSelection, InfoBarSubtitleSupport):
         self.restart_timer.start(300, True)
 
     def start_playback(self):
-        fallback_path = "/usr/lib/enigma2/python/Plugins/Extensions/LukaTV/skins/fallback_poster.png"
-        if not os.path.exists(fallback_path):
-            fallback_path = os.path.join(os.path.dirname(
-                __file__), "skins", "fallback_poster.png")
+        from .asset_generator import get_default_card_path
+        fallback_path = get_default_card_path()
 
         if self.picon_url:
-            local_path = get_image_path(self.picon_url, self.stream_id)
-            if os.path.exists(local_path):
-                self.show_picon(local_path)
+            cached_path = ""
+            for cand in (getattr(self, "main_title", ""), getattr(self, "stream_title", ""), str(self.stream_id)):
+                if not cand:
+                    continue
+                try:
+                    cp = get_image_path(self.picon_url, cand, "poster")
+                    if cp and os.path.exists(cp) and os.path.getsize(cp) > 100:
+                        cached_path = cp
+                        break
+                except Exception:
+                    pass
+            if cached_path:
+                self.show_picon(cached_path)
             else:
-                if self.stream_type != "live" and os.path.exists(fallback_path):
+                if self.stream_type != "live" and fallback_path and os.path.exists(fallback_path):
                     self.show_picon(fallback_path)
                 elif hasattr(self, "picon"):
                     self["picon"].hide()
-                download_image(self.picon_url, self.stream_id,
-                               self.show_picon, local_path)
+                cache_name = getattr(self, "main_title", "") or getattr(self, "stream_title", "") or str(self.stream_id)
+                local_path = get_image_path(self.picon_url, cache_name, "poster")
+                download_image(self.picon_url, cache_name,
+                               self.show_picon, "poster", local_path)
         else:
-            if self.stream_type != "live" and os.path.exists(fallback_path):
+            if self.stream_type != "live" and fallback_path and os.path.exists(fallback_path):
                 self.show_picon(fallback_path)
             elif hasattr(self, "picon"):
                 self["picon"].hide()

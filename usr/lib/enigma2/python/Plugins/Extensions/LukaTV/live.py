@@ -213,9 +213,12 @@ class LukaLiveCategoriesScreen:
         try:
             view_style = config.plugins.LukaTV.category_view.value
         except Exception:
-            view_style = "cards"
+            view_style = "netflix"
 
-        if view_style == "cards":
+        if view_style in ("netflix", "vstream"):
+            from .netflix_browser import LukaNetflixCategoryScreen
+            return LukaNetflixCategoryScreen(session, *args, category_type="live", **kwargs)
+        elif view_style == "cards":
             return LukaLiveCardsScreen(session, *args, **kwargs)
         else:
             return LukaLiveCategoriesSimpleScreen(session, *args, **kwargs)
@@ -662,7 +665,8 @@ class LukaLiveCardsScreen(Screen):
                 poster_url = item.get("poster") or item.get(
                     "stream_icon") or item.get("logo") or item.get("icon")
                 raw_name = item.get("name", "Unknown")
-                fallback_path = "/usr/lib/enigma2/python/Plugins/Extensions/LukaTV/skins/fallback_poster.png"
+                from .asset_generator import get_default_card_path
+                fallback_path = get_default_card_path()
 
                 if poster_url:
                     local_path = get_image_path(poster_url, raw_name, "poster")
@@ -685,7 +689,8 @@ class LukaLiveCardsScreen(Screen):
 
     def load_poster_native(self, idx, path):
         if not os.path.exists(path):
-            path = "/usr/lib/enigma2/python/Plugins/Extensions/LukaTV/skins/fallback_poster.png"
+            from .asset_generator import get_default_card_path
+            path = get_default_card_path()
         if os.path.exists(path):
             self.picloads[idx].setPara((scale_coord(220), scale_coord(310), 1, 1, False, 1, "#00000000"))
             self.picloads[idx].startDecode(path)

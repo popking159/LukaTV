@@ -305,6 +305,178 @@ def ensure_card_background(theme=None, force=False):
     return target_path
 
 
+def _render_stylish_default_card_png(w, h, theme=None):
+    """Render a sleek rounded dark-cinema gradient default card PNG at any size."""
+    sx = w / 200.0
+    sy = h / 296.0
+    radius = max(6.0, 10.0 * min(sx, sy))
+    bar_h = max(3, int(round(4 * sy)))
+    glow_end = int(round(17 * sy))
+    tr, tg, tb = get_theme_rgb(theme)
+
+    cx_emb, cy_emb = w / 2.0, 40.0 * sy
+    ring_r = 14.0 * min(sx, sy)
+    tri_len = 9.0 * min(sx, sy)
+    tri_off = 3.5 * min(sx, sy)
+    div1_y0, div1_y1 = int(round(62 * sy)), int(round(63 * sy))
+    div1_half = 26.0 * sx
+    div2_y = int(round(244 * sy))
+    div2_half = 20.0 * sx
+    border_w = max(1.0, 1.35 * min(sx, sy))
+
+    rows = []
+    for y in range(h):
+        t = y / float(max(1, h - 1))
+        if t < 0.5:
+            u = t * 2.0
+            base_r = 24.0 + (16.0 - 24.0) * u
+            base_g = 28.0 + (19.0 - 28.0) * u
+            base_b = 42.0 + (29.0 - 42.0) * u
+        else:
+            u = (t - 0.5) * 2.0
+            base_r = 16.0 + (10.0 - 16.0) * u
+            base_g = 19.0 + (12.0 - 19.0) * u
+            base_b = 29.0 + (18.0 - 29.0) * u
+
+        bar_glow = 0.0
+        if bar_h <= y <= glow_end:
+            span = max(1.0, float(glow_end - bar_h + 1))
+            bar_glow = (((glow_end + 1.0) - y) / span) ** 2 * 0.24
+
+        border_tint = max(0.0, 1.0 - t * 1.8) * 0.40
+        br_r = 44.0 * (1.0 - border_tint) + tr * border_tint
+        br_g = 52.0 * (1.0 - border_tint) + tg * border_tint
+        br_b = 74.0 * (1.0 - border_tint) + tb * border_tint
+
+        row = bytearray()
+        for x in range(w):
+            dx_c = 0.0
+            dy_c = 0.0
+            if x < radius:
+                dx_c = radius - 0.5 - x
+            elif x >= w - radius:
+                dx_c = x - (w - radius - 0.5)
+            if y < radius:
+                dy_c = radius - 0.5 - y
+            elif y >= h - radius:
+                dy_c = y - (h - radius - 0.5)
+
+            corner_dist = math.hypot(dx_c, dy_c) if (dx_c > 0.0 and dy_c > 0.0) else 0.0
+            if corner_dist > radius + 0.5:
+                row.extend((0, 0, 0, 0))
+                continue
+
+            alpha = 255
+            if corner_dist > radius - 0.5:
+                alpha = int(max(0.0, min(1.0, radius + 0.5 - corner_dist)) * 255)
+
+            if y < bar_h:
+                row.extend((tr, tg, tb, alpha))
+                continue
+
+            is_border = (
+                x == 0 or x == w - 1 or y == h - 1
+                or (corner_dist > 0.0 and corner_dist >= radius - border_w)
+            )
+            if is_border:
+                row.extend((int(br_r), int(br_g), int(br_b), alpha))
+                continue
+
+            dist_emb = math.hypot((x - cx_emb) * 0.9 / sx, (y - cy_emb) * 0.72 / sy)
+            radial = max(0.0, 1.0 - dist_emb / 128.0)
+            radial = (radial * radial) * 0.14
+            mix = min(0.38, bar_glow + radial)
+
+            pr = base_r * (1.0 - mix) + tr * mix
+            pg = base_g * (1.0 - mix) + tg * mix
+            pb = base_b * (1.0 - mix) + tb * mix
+
+            ed = math.hypot(x - cx_emb, y - cy_emb)
+            ring_thick = max(1.4, 1.6 * min(sx, sy))
+            if ring_r - ring_thick <= ed <= ring_r + 0.4:
+                ra = max(0.0, min(1.0, 1.0 - abs(ed - (ring_r - ring_thick * 0.4)) / (ring_thick * 0.7))) * 0.42
+                pr = pr * (1.0 - ra) + tr * ra
+                pg = pg * (1.0 - ra) + tg * ra
+                pb = pb * (1.0 - ra) + tb * ra
+            elif ed < ring_r - ring_thick:
+                pr *= 0.84
+                pg *= 0.84
+                pb *= 0.84
+                tx = x - (cx_emb - tri_off)
+                ty = abs(y - cy_emb)
+                if 0.0 <= tx <= tri_len and ty <= (tri_len - tx) * 0.62:
+                    pa = 0.40
+                    pr = pr * (1.0 - pa) + tr * pa
+                    pg = pg * (1.0 - pa) + tg * pa
+                    pb = pb * (1.0 - pa) + tb * pa
+
+            if div1_y0 <= y <= div1_y1 and abs(x - cx_emb) <= div1_half:
+                df = 1.0 - abs(x - cx_emb) / max(1.0, div1_half)
+                da = max(0.0, df) * 0.58
+                pr = pr * (1.0 - da) + tr * da
+                pg = pg * (1.0 - da) + tg * da
+                pb = pb * (1.0 - da) + tb * da
+
+            if y == div2_y and abs(x - cx_emb) <= div2_half:
+                df = 1.0 - abs(x - cx_emb) / max(1.0, div2_half)
+                da = max(0.0, df) * 0.34
+                pr = pr * (1.0 - da) + tr * da
+                pg = pg * (1.0 - da) + tg * da
+                pb = pb * (1.0 - da) + tb * da
+
+            row.extend((
+                max(0, min(255, int(pr))),
+                max(0, min(255, int(pg))),
+                max(0, min(255, int(pb))),
+                alpha,
+            ))
+        rows.append(row)
+
+    return encode_png(w, h, rows)
+
+
+def ensure_netflix_default_card(theme=None, force=False):
+    """
+    Generates a stylish 200x296 theme-matched rounded gradient default card
+    used when an item has no poster image yet.
+    Pure Python (uses encode_png) so it works on any Enigma2 image without PIL.
+    """
+    theme = theme or get_theme()
+    theme_dir = os.path.join(get_skins_dir(), theme)
+    if not os.path.exists(theme_dir):
+        os.makedirs(theme_dir)
+
+    target_path = os.path.join(theme_dir, "nf_card_default.png")
+    if os.path.exists(target_path) and not force:
+        return target_path
+
+    png_data = _render_stylish_default_card_png(200, 296, theme)
+    try:
+        with open(target_path, "wb") as f:
+            f.write(png_data)
+    except Exception as e:
+        print(f"[LukaTV] Failed writing nf_card_default.png: {e}")
+
+    return target_path
+
+
+def get_default_card_path(theme=None):
+    """Returns the resolution-adapted stylish default card PNG path for the active theme."""
+    theme = theme or get_theme()
+    theme_dir = os.path.join(get_skins_dir(), theme)
+    fhd_path = os.path.join(theme_dir, "nf_card_default.png")
+    if not os.path.exists(fhd_path):
+        ensure_netflix_default_card(theme)
+    try:
+        from .list_format import get_icon_path
+        resolved = get_icon_path(theme_dir, "nf_card_default.png")
+        if resolved and os.path.exists(resolved):
+            return resolved
+    except Exception:
+        pass
+    return fhd_path
+
+
 def ensure_card_highlight(theme=None, force=False):
     """
     Generates a 320x400 solid, sharp, clear card highlight border in theme color:
@@ -411,112 +583,12 @@ FONT_5X7 = {
 
 
 def ensure_fallback_poster(theme=None, force=False):
-    theme_rgb = get_theme_rgb(theme)
+    theme = theme or get_theme()
     target_path = os.path.join(get_skins_dir(), "fallback_poster.png")
     if os.path.exists(target_path) and not force:
         return target_path
 
-    import math
-    w, h = 300, 450
-    grid = [[(16, 20, 28, 255) for _ in range(w)] for _ in range(h)]
-
-    # 1. Base gradient and borders
-    for y in range(h):
-        grad_t = y / float(h)
-        bg_r = int(22 * (1 - grad_t) + 12 * grad_t)
-        bg_g = int(26 * (1 - grad_t) + 15 * grad_t)
-        bg_b = int(36 * (1 - grad_t) + 22 * grad_t)
-
-        for x in range(w):
-            rx = min(x, w - 1 - x)
-            ry = min(y, h - 1 - y)
-
-            # 4 rounded outer corners (radius 10)
-            if rx < 10 and ry < 10:
-                dist = math.hypot(10 - rx, 10 - ry)
-                if dist > 10:
-                    grid[y][x] = (0, 0, 0, 0)
-                    continue
-
-            # Top accent strip (6px) in theme color
-            if y < 6:
-                grid[y][x] = (*theme_rgb, 255)
-                continue
-
-            # Outer border stroke
-            if rx == 0 or ry == 0:
-                grid[y][x] = (42, 50, 66, 255)
-            else:
-                grid[y][x] = (bg_r, bg_g, bg_b, 255)
-
-    # 2. Cinema Clapperboard / Video Frame Emblem at top center (y=80..180)
-    for y in range(80, 180):
-        for x in range(85, 215):
-            dx = min(x - 85, 214 - x)
-            dy = min(y - 80, 179 - y)
-            if dx < 10 and dy < 10:
-                if math.hypot(10 - dx, 10 - dy) > 10:
-                    continue
-            if dx == 0 or dy == 0 or (dx < 2 and dy < 2):
-                grid[y][x] = (46, 56, 75, 240)
-            else:
-                grid[y][x] = (22, 28, 40, 240)
-
-    # Cinema Play Triangle centered at (150, 130)
-    for py in range(-20, 21):
-        for px in range(-12, 18):
-            if abs(py) <= (18 - px) * 0.75:
-                grid[130 + py][150 + px] = (*theme_rgb, 240)
-
-    # 3. Typography drawing helper
-    def draw_text(text, start_x, start_y, scale, color):
-        cx = start_x
-        for char in text:
-            pat = FONT_5X7.get(char, FONT_5X7[' '])
-            cw = len(pat[0])
-            for row_idx, row in enumerate(pat):
-                for col_idx, bit in enumerate(row):
-                    if bit == '1':
-                        for sy in range(scale):
-                            for sx in range(scale):
-                                px = cx + col_idx * scale + sx
-                                py = start_y + row_idx * scale + sy
-                                if 0 <= px < w and 0 <= py < h:
-                                    grid[py][px] = color
-            cx += (cw + 1) * scale
-
-    # Render "LukaTV" at scale 5
-    draw_text('LukaTV', 72, 215, 5, (255, 255, 255, 255))
-
-    # Render "NO POSTER" pill badge background at y=285..325
-    for y in range(285, 325):
-        for x in range(50, 250):
-            dx = min(x - 50, 249 - x)
-            dy = min(y - 285, 324 - y)
-            if dx < 8 and dy < 8:
-                if math.hypot(8 - dx, 8 - dy) > 8:
-                    continue
-            if dx == 0 or dy == 0:
-                grid[y][x] = (*theme_rgb, 200)
-            else:
-                grid[y][x] = (16, 20, 28, 230)
-
-    # Render "NO POSTER" text at scale 3
-    draw_text('NO POSTER', 73, 295, 3, (*theme_rgb, 255))
-
-    # Decorative bottom bars
-    for x in range(90, 210):
-        grid[370][x] = (42, 50, 68, 200)
-        grid[376][x] = (42, 50, 68, 140)
-
-    rows = []
-    for y in range(h):
-        row = bytearray()
-        for x in range(w):
-            row.extend(grid[y][x])
-        rows.append(row)
-
-    png = encode_png(w, h, rows)
+    png = _render_stylish_default_card_png(300, 450, theme)
     try:
         with open(target_path, "wb") as f:
             f.write(png)
@@ -1359,6 +1431,7 @@ def ensure_all_theme_assets(theme=None, force=False):
     ensure_card_highlight(theme, force=force or force_cards)
     ensure_card_flip_frames(theme, force=force or force_cards)
     ensure_fallback_poster(theme, force=force)
+    ensure_netflix_default_card(theme, force=force)
     ensure_background_overlay(force=force)
     ensure_3d_button(force=force)
     ensure_colored_keys(force=force)

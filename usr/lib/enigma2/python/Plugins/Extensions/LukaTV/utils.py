@@ -16,7 +16,7 @@ except ImportError:
     config = None
 
 PLUGIN_NAME = "Luka TV"
-PLUGIN_VERSION = "LukaTV v1.0.7"
+PLUGIN_VERSION = "LukaTV v1.0.8"
 PLUGIN_AUTHOR = "MNASR"
 PLUGIN_YEAR = "2026"
 CACHE_EXPIRY = 6 * 3600  # 6 hours
@@ -368,15 +368,50 @@ def read_tmdb_api_key():
     return DEFAULT_TMDB_KEY
 
 
-def save_subdl_api_key(key):
+def get_api_keys_status():
+    tmdb_eff = read_tmdb_api_key()
+    tmdb_is_custom = bool(tmdb_eff and tmdb_eff != DEFAULT_TMDB_KEY)
+    subdl_val = read_subdl_api_key()
+    return {
+        "tmdb_api_key": tmdb_eff if tmdb_is_custom else "",
+        "tmdb_is_custom": tmdb_is_custom,
+        "tmdb_default_available": True,
+        "subdl_api_key": subdl_val,
+        "subdl_configured": bool(subdl_val),
+    }
+
+
+def _sync_config_api_key(attr_name, value):
+    try:
+        from Components.config import config, configfile
+        if hasattr(config.plugins, "LukaTV") and hasattr(config.plugins.LukaTV, attr_name):
+            cfg_item = getattr(config.plugins.LukaTV, attr_name)
+            cfg_item.value = value
+            cfg_item.save()
+            configfile.save()
+    except Exception:
+        pass
+
+
+def save_subdl_api_key(key, allow_empty=False):
     key = str(key or "").strip()
-    if not key:
-        return False
-    saved = False
     plugin_file = os.path.join(os.path.dirname(__file__), "lukatv_subdl_api.txt")
     etc_dir = "/etc/enigma2/lukatv"
     etc_file = os.path.join(etc_dir, "lukatv_subdl_api.txt")
 
+    if not key:
+        if not allow_empty:
+            return False
+        for path in (plugin_file, etc_file):
+            if os.path.exists(path):
+                try:
+                    os.remove(path)
+                except Exception:
+                    pass
+        _sync_config_api_key("subdl_api_key", "")
+        return True
+
+    saved = False
     if os.path.exists(plugin_file):
         try:
             with open(plugin_file, "w", encoding="utf-8") as f:
@@ -393,18 +428,29 @@ def save_subdl_api_key(key):
     except Exception:
         pass
 
+    _sync_config_api_key("subdl_api_key", key)
     return saved
 
 
-def save_tmdb_api_key(key):
+def save_tmdb_api_key(key, allow_empty=False):
     key = str(key or "").strip()
-    if not key:
-        return False
-    saved = False
     plugin_file = os.path.join(os.path.dirname(__file__), "lukatv_tmdb_key.txt")
     etc_dir = "/etc/enigma2/lukatv"
     etc_file = os.path.join(etc_dir, "lukatv_tmdb_key.txt")
 
+    if not key:
+        if not allow_empty:
+            return False
+        for path in (plugin_file, etc_file):
+            if os.path.exists(path):
+                try:
+                    os.remove(path)
+                except Exception:
+                    pass
+        _sync_config_api_key("tmdb_api_key", DEFAULT_TMDB_KEY)
+        return True
+
+    saved = False
     if os.path.exists(plugin_file):
         try:
             with open(plugin_file, "w", encoding="utf-8") as f:
@@ -421,6 +467,7 @@ def save_tmdb_api_key(key):
     except Exception:
         pass
 
+    _sync_config_api_key("tmdb_api_key", key)
     return saved
 
 

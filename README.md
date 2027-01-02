@@ -8,11 +8,14 @@
 
 - **Multi-Protocol Support**: Xtream Codes API, Stalker/Ministra portals, and local/remote M3U/M3U8 playlists.
 - **Full Resolution Scaling**: Native support for **HD (1280×720)**, **Full HD (1920×1080)**, and **WQHD (2560×1440)** with automatic desktop detection and scaled theme assets (`cyan`, `orange`, `green`, `purple`).
-- **Two Grid Navigation Modes**:
+- **Netflix Single-Row + Monochrome Sidebar Style (Default)**: Sleek single-row poster browsing with collapsible monochrome sidebar and hero backdrops across **Live TV**, **Movies**, **Series**, **Seasons**, **Episodes**, and **TMDB Trending**.
+- **Two Grid Navigation Modes & Stylish Default Cards**:
   - **Original Grid**: Paged cards with kinetic glide & cascade animations.
   - **Simple Grid**: Fast row-by-row sliding window with instant direct highlight movement.
-- **TMDB Trending & Cast/Crew Filmography**: Discover trending movies & TV shows matched against your active IPTV account, and browse clickable actor/director biographies and top works.
-- **QR Code Account Portal (WebUI)**: Pure-Python QR generator (vendored `segno`) + built-in WebUI on port `7777` to add/manage accounts from your phone, with theme-matched QR icons.
+  - **Unified Default Card**: Theme-matched rounded dark-cinema gradient fallback card used across all styles, player infobar, and media action screens.
+- **TMDB Trending & Cast/Crew Filmography**: Fast two-stage parallel TMDB Trending with in-memory active account matching, instant playback/Play Direct, and clickable actor/director biographies and top works.
+- **QR Code Account Portal (WebUI) & API Key Manager**: Pure-Python QR generator (vendored `segno`) + built-in WebUI on port `7777` to add/manage accounts and configure/test **TMDB** & **SubDL** API keys from your phone (synced live with plugin Settings).
+- **Flexible Account Deletion**: Delete the highlighted account, select multiple accounts via checkboxes, or delete all accounts of the active type from the Accounts screen.
 - **Account Expiry Alerts & Division Stats**: Remaining-days badges, once-per-day expiry reminders (`10d`/`5d`/`1d`/`expired`), and live category/item counts on the dashboard.
 - **Modern & Classic Player**: Infobar FAV toggle (`RED`), HLS/TS stream protocol toggle (`EPG` / `TEXT`), technical badges, SubDL & local SRT subtitles, audio/aspect selection, Quick Seek, and fixed DreamOS Play/Pause RC handling.
 - **Automatic Online Updater**: Checks `update.json` and installs updates directly from the **latest GitHub Release**.

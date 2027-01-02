@@ -101,7 +101,7 @@ class LukaQRAddAccountScreen(Screen):
         self["instructions"] = Label(
             "1. Make sure your phone is connected to the same Wi-Fi network as your receiver.\n"
             "2. Scan the QR code above or open the URL in your phone browser.\n"
-            "3. Add or manage Xtream, Stalker, and M3U accounts directly from your phone."
+            "3. Add or manage Xtream, Stalker, M3U accounts and API keys (TMDB, SubDL) from your phone."
         )
         self["key_red"] = Label("Close")
         self["key_green"] = Label("Refresh QR")
